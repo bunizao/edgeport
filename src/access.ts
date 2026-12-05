@@ -171,6 +171,6 @@ export function forbidden(reason: string): Response {
       '<h1 style="font-size:1.25rem">Sign-in required</h1>' +
       '<p>This preview is protected by Cloudflare Access. Open it through its Access-protected hostname.</p>' +
       `<p style="color:#888;font-size:13px">${reason.replace(/[<&]/g, '')}</p>`,
-    { status: 403, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } },
+    { status: 403, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-edgeport': 'access' } },
   );
 }

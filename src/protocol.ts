@@ -11,6 +11,10 @@ export const AGENT_PATH = '/_edgeport/connect';
 export const PING_TEXT = 'edgeport:ping';
 export const PONG_TEXT = 'edgeport:pong';
 export const PROTOCOL_VERSION = 1;
+/** Package version; the edge reports it so `edgeport doctor` can spot a stale Worker. */
+export const EDGEPORT_VERSION = '0.2.0';
+/** Header on every response the edge itself produces. */
+export const EDGE_HEADER = 'x-edgeport';
 
 export const Frame = {
   // edge -> agent

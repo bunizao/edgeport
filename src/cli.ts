@@ -1,35 +1,69 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { Agent } from './agent';
+import { doctor } from './doctor';
+import { loadEdgeportEnv } from './env-file';
+import { EDGEPORT_VERSION } from './protocol';
+import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 
-const usage = `Usage: edgeport <origin> --edge <url> [--host-header <host>]
+const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
+over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
 
-Expose a local dev server at your own Cloudflare hostname over one outbound
-WebSocket. Works behind HTTPS proxies and in cloud dev containers.
+Usage:
+  edgeport setup [--host <hostname>] [options]   deploy and configure everything (idempotent)
+  edgeport doctor [--origin <port|url>]          check every link and say how to fix it
+  edgeport [run] <port|url> [options]            run the agent next to your dev server
 
-Arguments:
-  <origin>              Local server to expose, e.g. http://127.0.0.1:4321
-                        (a bare port such as 4321 means http://127.0.0.1:4321)
+setup options:
+  --host <hostname>      hostname to serve, e.g. app-preview.example.com; run once per
+                         project, all on the same Worker. Omit for workers.dev only.
+                         A wildcard such as "*-preview.example.com" adds a route.
+  --route                attach with a Worker route instead of a Custom Domain
+                         (use when the hostname already has a DNS record)
+  --access <who,...>     protect it with Cloudflare Access: emails or @domains
+  --no-access            turn Access verification off
+  --first-load <on|off>  learned preloads and loading hint (default on)
+  --name <worker>        Worker name (default edgeport)
+  --env-file <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
+  --rotate-secret        generate a new secret even if the env file has one
+  --dry-run              show what would change, change nothing
+  needs CLOUDFLARE_API_TOKEN, and CLOUDFLARE_ACCOUNT_ID when the token sees several accounts
 
-Options:
-  --edge <url>          Public URL of your deployed edgeport Worker
-                        (env EDGEPORT_EDGE)
-  --host-header <host>  Host header sent to the origin (default: the edge host)
-  -h, --help            Show this help
+run options:
+  --edge <url>           edgeport hostname (env EDGEPORT_EDGE)
+  --host-header <host>   Host header for the dev server, e.g. localhost:4321
 
-Environment:
-  EDGEPORT_SECRET       Shared secret, the same value as the Worker's
-                        EDGEPORT_SECRET (required)
-  HTTPS_PROXY, NO_PROXY Used for the connection to the edge
+common:
+  --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
+  -h, --help, -v, --version
+
+EDGEPORT_* variables are read from the environment, then .env.local and .env.
+The secret is never printed.
 `;
 
+const argv = process.argv.slice(2);
+const command = argv[0] === 'setup' || argv[0] === 'doctor' || argv[0] === 'run' ? argv.shift()! : 'run';
+
 const { values, positionals } = parseArgs({
+  args: argv,
   allowPositionals: true,
   options: {
     edge: { type: 'string' },
     'host-header': { type: 'string' },
+    host: { type: 'string' },
+    route: { type: 'boolean' },
+    access: { type: 'string' },
+    'no-access': { type: 'boolean' },
+    'first-load': { type: 'string' },
+    name: { type: 'string' },
+    'env-file': { type: 'string' },
+    'rotate-secret': { type: 'boolean' },
+    'dry-run': { type: 'boolean' },
+    origin: { type: 'string' },
+    json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
+    version: { type: 'boolean', short: 'v' },
   },
 });
 
@@ -37,19 +71,82 @@ if (values.help) {
   process.stdout.write(usage);
   process.exit(0);
 }
+if (values.version) {
+  process.stdout.write(`${EDGEPORT_VERSION}\n`);
+  process.exit(0);
+}
 
+const json = Boolean(values.json);
 const fail = (message: string): never => {
-  process.stderr.write(`edgeport: ${message}\n\n${usage}`);
+  if (json) process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+  else process.stderr.write(`edgeport: ${message}\n\nRun edgeport --help for usage.\n`);
   process.exit(2);
 };
+const toOrigin = (raw: string) => (/^\d+$/.test(raw) ? `http://127.0.0.1:${raw}` : raw);
 
-const rawOrigin = positionals[0] ?? fail('missing <origin>');
-const origin = /^\d+$/.test(rawOrigin) ? `http://127.0.0.1:${rawOrigin}` : rawOrigin;
-const edge = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('missing --edge');
-const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set');
-
+const envFile = values['env-file'] ?? '.env.local';
+loadEdgeportEnv();
 await prepareSockets();
-const agent = new Agent({ edge, secret, origin, hostHeader: values['host-header'] });
+
+if (command === 'setup') {
+  const token = process.env.CLOUDFLARE_API_TOKEN ?? fail('CLOUDFLARE_API_TOKEN is not set');
+  const firstLoad = values['first-load'] === undefined ? undefined : values['first-load'] !== 'off';
+  const result = await setup({
+    token,
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+    host: values.host,
+    route: values.route,
+    name: values.name ?? 'edgeport',
+    access: values.access?.split(',').map((s) => s.trim()).filter(Boolean),
+    noAccess: values['no-access'],
+    firstLoad,
+    envFile,
+    rotateSecret: values['rotate-secret'],
+    dryRun: values['dry-run'],
+    workerSource: bundledWorker,
+    log: json ? undefined : (line) => process.stdout.write(`${line}\n`),
+  });
+  if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else {
+    const where = result.edge ? ` at ${result.edge}` : '';
+    if (!result.ok) process.stdout.write('\nsetup stopped at the failed step above.\n');
+    else if (values['dry-run']) process.stdout.write(`\ndry run: nothing changed. Run again without --dry-run to set up edgeport${where}.\n`);
+    else process.stdout.write(`\nedgeport is set up${where}.\n`);
+    for (const line of result.next) process.stdout.write(`next: ${line}\n`);
+  }
+  process.exit(result.ok ? 0 : 1);
+}
+
+if (command === 'doctor') {
+  const result = await doctor({
+    edge: values.edge ?? process.env.EDGEPORT_EDGE,
+    secret: process.env.EDGEPORT_SECRET,
+    origin: values.origin ? toOrigin(values.origin) : positionals[0] ? toOrigin(positionals[0]) : undefined,
+  });
+  if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  else {
+    for (const c of result.checks) {
+      process.stdout.write(`${c.ok ? 'ok  ' : 'FAIL'} ${c.check}: ${c.detail}\n`);
+      if (!c.ok && c.fix) process.stdout.write(`     fix: ${c.fix}\n`);
+    }
+  }
+  process.exit(result.ok ? 0 : 1);
+}
+
+const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server');
+const origin = toOrigin(rawOrigin);
+const edge = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set: run edgeport setup, or set it in .env.local');
+
+const agent = new Agent({
+  edge,
+  secret,
+  origin,
+  hostHeader: values['host-header'],
+  log: json
+    ? (line) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
+    : undefined,
+});
 agent.start();
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

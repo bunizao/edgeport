@@ -9,6 +9,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   AGENT_PATH,
+  EDGEPORT_VERSION,
+  EDGE_HEADER,
   Frame,
   HOP_BY_HOP,
   PING_TEXT,
@@ -109,7 +111,7 @@ export class Relay extends DurableObject<Env> {
     const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
     if (url.pathname === AGENT_PATH) {
-      if (!upgrade) return new Response('edgeport agent endpoint expects a WebSocket\n', { status: 426 });
+      if (!upgrade) return this.status(request);
       return this.acceptAgent(request);
     }
 
@@ -121,11 +123,34 @@ export class Relay extends DurableObject<Env> {
 
   // ---- agent connection -------------------------------------------------
 
+  /** GET on the agent path: identifies the edge; with the secret, reports its state as JSON. */
+  private async status(request: Request): Promise<Response> {
+    const secret = this.env.EDGEPORT_SECRET;
+    const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    if (!presented) {
+      return new Response('edgeport agent endpoint expects a WebSocket\n', { status: 426, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+    }
+    if (!secret || !(await sameSecret(presented, secret))) {
+      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+    }
+    return Response.json(
+      {
+        ok: true,
+        version: EDGEPORT_VERSION,
+        protocol: PROTOCOL_VERSION,
+        agentConnected: Boolean(this.agent()),
+        access: Boolean(this.env.EDGEPORT_ACCESS_TEAM_DOMAIN && this.env.EDGEPORT_ACCESS_AUD),
+        firstLoad: this.env.EDGEPORT_FIRST_LOAD !== 'off',
+      },
+      { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
+    );
+  }
+
   private async acceptAgent(request: Request): Promise<Response> {
     const secret = this.env.EDGEPORT_SECRET;
     const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
     if (!secret || !(await sameSecret(presented, secret))) {
-      return new Response('unauthorized\n', { status: 401 });
+      return new Response('unauthorized\n', { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
     }
     const version = Number(request.headers.get('x-edgeport-version') ?? PROTOCOL_VERSION);
     if (version !== PROTOCOL_VERSION) {
@@ -418,13 +443,13 @@ function offline(): Response {
       '<h1 style="font-size:1.25rem">No agent is connected</h1>' +
       '<p>Start <code>edgeport</code> next to your dev server, then reload.</p>' +
       '<script>setTimeout(()=>location.reload(),3000)</script>',
-    { status: 502, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } },
+    { status: 502, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', [EDGE_HEADER]: EDGEPORT_VERSION } },
   );
 }
 
 function badGateway(message: string): Response {
   return new Response(`edgeport: ${message}\n`, {
     status: 502,
-    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', [EDGE_HEADER]: EDGEPORT_VERSION },
   });
 }

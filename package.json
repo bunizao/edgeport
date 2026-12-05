@@ -1,6 +1,6 @@
 {
   "name": "@bunizao/edgeport",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "repository": "github:bunizao/edgeport",
   "publishConfig": {
     "access": "public"
@@ -22,9 +22,9 @@
   },
   "scripts": {
     "prepack": "bun run build",
-    "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external undici",
+    "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external undici && bun build src/worker.ts --target browser --format esm --outfile dist/worker.js --external cloudflare:workers",
     "check": "tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
-    "test": "bun test test/protocol.test.ts test/access.test.ts",
+    "test": "bun test test/protocol.test.ts test/access.test.ts test/setup.test.ts",
     "test:e2e": "bun test/e2e.ts",
     "dev:edge": "wrangler dev --port 8787",
     "deploy": "wrangler deploy"
