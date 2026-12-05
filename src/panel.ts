@@ -1,6 +1,6 @@
 // The preview panel: a small floating pill in the corner of every previewed
 // page with the branch, pull request, CI checks, last commit and messages
-// from the agent, plus a tab title prefix and a favicon badge so several
+// to and from the agent (sending needs Cloudflare Access: see inbox.ts), plus a tab title prefix and a favicon badge so several
 // previews are easy to tell apart. Runs in a shadow root and touches nothing
 // else on the page. Dependency-free on purpose.
 //
@@ -9,7 +9,7 @@
 // it carries state (checks) or identity (the label swatch). Uses the page's
 // fonts when it has them and system fonts otherwise.
 
-import { INFO_PATH } from './protocol';
+import { INBOX_PATH, INFO_PATH } from './protocol';
 
 export function labelColor(label: string): string {
   let hash = 0;
@@ -18,7 +18,7 @@ export function labelColor(label: string): string {
 }
 
 export function panelScript(label: string): string {
-  const config = JSON.stringify({ label, color: labelColor(label), info: INFO_PATH }).replace(/</g, '\\u003c');
+  const config = JSON.stringify({ label, color: labelColor(label), info: INFO_PATH, inbox: INBOX_PATH }).replace(/</g, '\\u003c');
   return `<script data-edgeport-panel>(${PANEL})(${config})</script>`;
 }
 
@@ -113,6 +113,23 @@ transform-origin:calc(100% - 24px) 100%;transition:opacity 200ms var(--ease),tra
 .toast p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 a.m:hover{color:hsl(var(--fg));text-decoration:underline;text-underline-offset:2px}
 
+.view{display:flex;flex-direction:column;min-height:0;flex:1}
+.msg.me p b{font-weight:600;margin-right:4px}
+.cp{padding:10px 14px;border-top:1px solid var(--line)}
+.cp[hidden],.box[hidden]{display:none}
+.box{display:flex;align-items:flex-end;gap:6px;padding:4px 4px 4px 10px;border-radius:10px;box-shadow:0 0 0 1px var(--ring);transition:box-shadow 150ms var(--ease)}
+.box:focus-within{box-shadow:0 0 0 1px hsl(var(--fg)/.5)}
+.box textarea{flex:1;min-width:0;border:0;outline:0;resize:none;background:none;color:inherit;font:13px/1.45 var(--sans);padding:4px 0;max-height:96px;field-sizing:content}
+.box textarea::placeholder{color:var(--sub)}
+.send{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;flex:none;background:hsl(var(--fg));color:var(--bg);transition:opacity 150ms var(--ease),transform 150ms var(--ease)}
+.send:active{transform:scale(.94)}.send:disabled{opacity:.25;cursor:default}
+.send svg{width:14px;height:14px}
+.hint{font-size:11.5px;color:var(--sub);margin-top:6px}
+.hint.err{color:var(--bad)}
+.hint:empty{display:none}
+.lock{font-size:12px;color:var(--sub);display:flex;gap:8px;align-items:flex-start}
+.lock svg{width:14px;height:14px;flex:none;margin-top:1px}
+.lock code{font:11.5px/1.4 var(--mono)}
 @media (prefers-reduced-motion:reduce){.card,.card[hidden],.pill,.chev,.toast,.toast[hidden]{transition:none}.dot.run::after{animation:none}}
 `;
 
@@ -152,14 +169,17 @@ var I={
   link:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.8 2.8 0 014 4l-1 1M9 11.5l-1 1a2.8 2.8 0 01-4-4l1-1"/></svg>',
   ext:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/></svg>',
   reload:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 11-1.5-3.6M13 3v3h-3"/></svg>',
+  send:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>',
+  lock:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></svg>',
   check:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 };
 
 var host=d.createElement('div');host.setAttribute('data-edgeport-panel-host','');
 host.style.cssText='position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646';
 var root=host.attachShadow({mode:'open'});
-root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button></div>';
-var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
+root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden><div class="view"></div><form class="cp" hidden><div class="box"><textarea rows="1" maxlength="1000" placeholder="Message the agent…" aria-label="Message the agent"></textarea><button class="send" type="submit" aria-label="Send" disabled></button></div><div class="hint" aria-live="polite"></div></form><div class="foot"></div></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button></div>';
+var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='',view=root.querySelector('.view'),foot=root.querySelector('.foot'),cp=root.querySelector('.cp'),ta=cp.querySelector('textarea'),sendBtn=cp.querySelector('.send'),hint=cp.querySelector('.hint'),sending=false;
+sendBtn.innerHTML=I.send;
 try{seen=localStorage.getItem('edgeport-seen')||''}catch(e){}
 root.querySelector('.lb').textContent=cfg.label;
 
@@ -203,18 +223,22 @@ function render(){
     if(i.commit)h+='<div style="font-size:12.5px">'+esc(i.commit.subject)+'</div><div class="m" style="margin-top:2px">'+esc(i.commit.sha.slice(0,7))+(i.repo?' · '+esc(i.repo):'')+'</div>';
     h+='</div></details></div>'}
 
-  var msgs=(s.messages||[]).slice().reverse();
-  if(msgs.length){
-    h+='<div class="sec"><div class="k">From the agent</div>'+msgHtml(msgs[0]);
-    if(msgs.length>1){h+='<details data-k="msgs"'+(keep.msgs?' open':'')+' style="margin-top:6px"><summary>'+I.chev+'<span class="sum m">'+(msgs.length-1)+' earlier</span></summary><div class="list">';msgs.slice(1,10).forEach(function(m){h+=msgHtml(m)});h+='</div></details>'}
+  var msgs=(s.messages||[]).slice().reverse(),me=(s.compose||{}).from;
+  var thread=msgs.map(function(m){return{text:m.text,at:m.at}}).concat((s.inbox||[]).map(function(m){return{text:m.text,at:m.at,from:m.from,read:m.read}})).sort(function(a,b){return a.at<b.at?1:-1});
+  if(thread.length){
+    // Oldest first, so the newest sits right above the composer.
+    h+='<div class="sec"><div class="k">Messages</div>';
+    if(thread.length>3){h+='<details data-k="msgs"'+(keep.msgs?' open':'')+' style="margin-bottom:6px"><summary>'+I.chev+'<span class="sum m">'+(thread.length-3)+' earlier</span></summary><div class="list">';thread.slice(3,20).reverse().forEach(function(m){h+=msgHtml(m,me)});h+='</div></details>'}
+    thread.slice(0,3).reverse().forEach(function(m){h+=msgHtml(m,me)});
     h+='</div>'}
 
-  if(!i.branch&&!msgs.length)h+='<div class="sec empty">'+(online?'Waiting for the agent to report…':'No agent is connected. Start it next to your dev server.')+'</div>';
+  if(!i.branch&&!thread.length)h+='<div class="sec empty">'+(online?'Waiting for the agent to report…':'No agent is connected. Start it next to your dev server.')+'</div>';
 
-  h+='</div><div class="acts">'+(i.pr?'<a class="act" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener">'+I.ext+'PR</a>':'')+'<button class="act" type="button" data-a="copy">'+I.link+'<span>Copy link</span></button><button class="act" type="button" data-a="reload">'+I.reload+'Reload</button></div>';
-  var body=card.querySelector('.body'),top=body?body.scrollTop:0,ae=root.activeElement,fk=ae&&ae.closest&&ae.closest('[data-k],[data-a]'),fsel=fk?(fk.hasAttribute('data-a')?'[data-a="'+fk.getAttribute('data-a')+'"]':'[data-k="'+fk.getAttribute('data-k')+'"] summary'):null;
-  card.innerHTML=h;
-  body=card.querySelector('.body');if(body)body.scrollTop=top;
+  h+='</div>';
+  var acts='<div class="acts">'+(i.pr?'<a class="act" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener">'+I.ext+'PR</a>':'')+'<button class="act" type="button" data-a="copy">'+I.link+'<span>Copy link</span></button><button class="act" type="button" data-a="reload">'+I.reload+'Reload</button></div>';
+  var body=view.querySelector('.body'),top=body?body.scrollTop:0,ae=root.activeElement,fk=ae&&ae.closest&&ae.closest('[data-k],[data-a]'),fsel=fk?(fk.hasAttribute('data-a')?'[data-a="'+fk.getAttribute('data-a')+'"]':'[data-k="'+fk.getAttribute('data-k')+'"] summary'):null;
+  view.innerHTML=h;foot.innerHTML=acts;composer(s.compose,online);
+  body=view.querySelector('.body');if(body)body.scrollTop=top;
   if(fsel){var nf=card.querySelector(fsel);nf&&nf.focus()}
   unread(msgs);
   card.querySelector('.x').onclick=function(){toggle(false);pill.focus()};
@@ -229,7 +253,30 @@ function unread(msgs){
   if(n&&latest&&latest.at!==toast.getAttribute('data-at')){toast.setAttribute('data-at',latest.at);toast.querySelector('p').textContent=latest.text;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.hidden=true},6000)}
 }
 toast.onclick=function(){toast.hidden=true;toggle(true)};
-function msgHtml(m){return'<div class="msg"><p>'+esc(m.text)+'</p><time>'+ago(m.at)+'</time></div>'}
+function msgHtml(m,me){
+  if(!m.from)return'<div class="msg"><p>'+esc(m.text)+'</p><time>'+ago(m.at)+'</time></div>';
+  return'<div class="msg me"><p><b>'+(m.from===me?'You':esc(m.from))+'</b>'+esc(m.text)+'</p><time title="'+(m.read?'Read by the agent':'Not read yet')+'">'+(m.read?'read · ':'')+ago(m.at)+'</time></div>'}
+
+// Composer: lives outside the re-rendered view so typing survives polling.
+function composer(c,online){
+  if(!c){cp.hidden=true;return}
+  cp.hidden=false;
+  var lock=cp.querySelector('.lock'),box=cp.querySelector('.box');
+  if(!c.enabled){box.hidden=true;if(!lock){lock=d.createElement('div');lock.className='lock';cp.insertBefore(lock,hint)}lock.innerHTML=I.lock+'<span>'+esc(c.reason).replace(/(edgeport setup --access \S+)/,'<code>$1</code>')+'</span>';return}
+  box.hidden=false;if(lock)lock.remove();
+  if(!sending&&!hint.classList.contains('err'))hint.textContent=online?'':'The agent is offline; it gets this when it next reads its inbox.';
+}
+function sync(){sendBtn.disabled=sending||!ta.value.trim()}
+ta.addEventListener('input',function(){if(hint.classList.contains('err')){hint.className='hint';hint.textContent=''}sync()});
+ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}});
+cp.addEventListener('submit',function(e){e.preventDefault();send()});
+function send(){
+  var text=ta.value.trim();if(!text||sending)return;sending=true;sync();hint.className='hint';hint.textContent='Sending…';
+  fetch(cfg.inbox,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json','x-edgeport-panel':'1'},body:JSON.stringify({text:text})})
+    .then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));ta.value='';hint.textContent=''})})
+    .catch(function(err){hint.className='hint err';hint.textContent=err.message})
+    .then(function(){sending=false;sync();poll()});
+}
 
 function toggle(v){open=v;card.hidden=!v;if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
 pill.onclick=function(){toggle(!open)};

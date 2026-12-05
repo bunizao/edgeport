@@ -9,6 +9,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   AGENT_PATH,
+  INBOX_PATH,
   INFO_PATH,
   type AgentInfo,
   EDGEPORT_VERSION,
@@ -31,6 +32,7 @@ import {
 import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
 import { AccessVerifier, accessConfig, forbidden } from './access';
+import { INBOX_KEEP, acceptPanelMessage, composeState, takeUnread, type InboxMessage } from './inbox';
 
 export interface Env {
   EDGEPORT: DurableObjectNamespace<Relay>;
@@ -121,11 +123,12 @@ export class Relay extends DurableObject<Env> {
     const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
     if (url.pathname === AGENT_PATH) {
-      if (request.method === 'POST') return this.say(request);
+      if (request.method === 'POST') return this.agentPost(request);
       if (!upgrade) return this.status(request);
       return this.acceptAgent(request);
     }
-    if (url.pathname === INFO_PATH) return this.panelInfo(url);
+    if (url.pathname === INFO_PATH) return this.panelInfo(request, url);
+    if (url.pathname === INBOX_PATH) return this.panelSend(request);
 
     const agent = this.agent();
     if (!agent) return offline();
@@ -151,7 +154,7 @@ export class Relay extends DurableObject<Env> {
         version: EDGEPORT_VERSION,
         protocol: PROTOCOL_VERSION,
         agentConnected: Boolean(this.agent()),
-        access: Boolean(this.env.EDGEPORT_ACCESS_TEAM_DOMAIN && this.env.EDGEPORT_ACCESS_AUD),
+        access: this.accessOn(),
         firstLoad: this.env.EDGEPORT_FIRST_LOAD !== 'off',
         panel: this.env.EDGEPORT_PANEL !== 'off',
       },
@@ -161,25 +164,61 @@ export class Relay extends DurableObject<Env> {
 
   // ---- preview panel -----------------------------------------------------
 
-  /** POST on the agent path with the secret: `{ "say": "..." }` adds a message to the panel. */
-  private async say(request: Request): Promise<Response> {
-    const secret = this.env.EDGEPORT_SECRET;
-    const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
-    if (!secret || !(await sameSecret(presented, secret))) {
-      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
-    }
-    const body = (await request.json().catch(() => ({}))) as { say?: unknown };
-    const text = typeof body.say === 'string' ? body.say.trim().slice(0, 500) : '';
-    if (!text) return Response.json({ ok: false, error: 'expected {"say": "text"}' }, { status: 400 });
-    const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-20);
-    await this.ctx.storage.put('messages', messages);
-    return Response.json({ ok: true }, { headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+  private accessOn(): boolean {
+    return Boolean(this.env.EDGEPORT_ACCESS_TEAM_DOMAIN && this.env.EDGEPORT_ACCESS_AUD);
   }
 
-  private async panelInfo(url: URL): Promise<Response> {
-    const [info, messages] = await Promise.all([this.ctx.storage.get<AgentInfo>('info'), this.ctx.storage.get<Message[]>('messages')]);
+  /**
+   * POST on the agent path with the secret: `{ "say": "..." }` adds a message
+   * to the panel; `{ "read": true }` returns the panel's unread messages for
+   * the agent and marks them read.
+   */
+  private async agentPost(request: Request): Promise<Response> {
+    const secret = this.env.EDGEPORT_SECRET;
+    const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
+    if (!secret || !(await sameSecret(presented, secret))) {
+      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers });
+    }
+    const body = (await request.json().catch(() => ({}))) as { say?: unknown; read?: unknown };
+    if (body.read === true) {
+      const { unread, inbox } = takeUnread((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []);
+      if (unread.length) await this.ctx.storage.put('inbox', inbox);
+      return Response.json({ ok: true, messages: unread }, { headers });
+    }
+    const text = typeof body.say === 'string' ? body.say.trim().slice(0, 500) : '';
+    if (!text) return Response.json({ ok: false, error: 'expected {"say": "text"} or {"read": true}' }, { status: 400, headers });
+    const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-20);
+    await this.ctx.storage.put('messages', messages);
+    return Response.json({ ok: true }, { headers });
+  }
+
+  /** POST from the panel: a message for the agent, only from a person Access verified. */
+  private async panelSend(request: Request): Promise<Response> {
+    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
+    if (this.env.EDGEPORT_PANEL === 'off') return Response.json({ ok: false, error: 'the panel is off' }, { status: 404, headers });
+    const inbox = (await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? [];
+    const result = await acceptPanelMessage(request, { accessOn: this.accessOn(), inbox });
+    if (!result.ok) return Response.json({ ok: false, error: result.error }, { status: result.status, headers });
+    await this.ctx.storage.put('inbox', inbox.concat(result.message).slice(-INBOX_KEEP));
+    return Response.json({ ok: true, id: result.message.id }, { headers });
+  }
+
+  private async panelInfo(request: Request, url: URL): Promise<Response> {
+    const [info, messages, inbox] = await Promise.all([
+      this.ctx.storage.get<AgentInfo>('info'),
+      this.ctx.storage.get<Message[]>('messages'),
+      this.ctx.storage.get<InboxMessage[]>('inbox'),
+    ]);
     return Response.json(
-      { label: this.label(url, info), agentConnected: Boolean(this.agent()), info: info ?? {}, messages: messages ?? [] },
+      {
+        label: this.label(url, info),
+        agentConnected: Boolean(this.agent()),
+        info: info ?? {},
+        messages: messages ?? [],
+        inbox: (inbox ?? []).slice(-20),
+        compose: composeState(this.accessOn(), request.headers.get('x-edgeport-access-email')),
+      },
       { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
     );
   }

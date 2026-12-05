@@ -45,6 +45,7 @@ edgeport setup --host <host>   deploy and configure (add --dry-run to preview)
 edgeport doctor                check every link, print a fix for the broken one
 edgeport <port|url>            run the agent next to your dev server
 edgeport say "<message>"       show a message in the preview panel
+edgeport inbox [--follow]      print messages sent from the panel, once each
 ```
 
 | Option | |
@@ -81,6 +82,12 @@ Your dev server sees the public `Host` (or `--host-header`), plus
   gets a `[branch]` prefix and the favicon a coloured dot, so several previews
   are easy to tell apart. `setup --panel off` disables it. Without `--access`,
   anyone with the URL can see this, like the page itself.
+- **Messages to the agent:** with `--access` on, the panel has a message box.
+  The edge accepts a message only from a person Access verified, only as a
+  same-origin request from the panel, at most 1000 characters and 10 a
+  minute, and stamps it with that person's email. Nothing reaches the agent
+  until it runs `edgeport inbox`. Without Access the box is locked: a public
+  preview must not let strangers instruct your agent.
 - **First loads:** the edge learns each page's modules and adds
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. `setup --first-load off` disables it.

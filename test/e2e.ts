@@ -85,6 +85,10 @@ const panelInfo = (await (await fetch(`${EDGE}/_edgeport/info`)).json()) as { ag
 check('panel info: agent, messages, label', said.ok && panelInfo.agentConnected && panelInfo.messages.at(-1)?.text === 'hello panel' && Boolean(panelInfo.info.label), panelInfo);
 const unsaid = await fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', body: JSON.stringify({ say: 'x' }) });
 check('say needs the secret', unsaid.status === 401, unsaid.status);
+const sent = await fetch(`${EDGE}/_edgeport/inbox`, { method: 'POST', headers: { origin: EDGE, 'content-type': 'application/json', 'x-edgeport-panel': '1' }, body: JSON.stringify({ text: 'hi' }) });
+check('panel messages need Access', sent.status === 403 && (panelInfo as unknown as { compose: { enabled: boolean } }).compose.enabled === false, sent.status);
+const inbox = (await (await fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' }, body: JSON.stringify({ read: true }) })).json()) as { ok: boolean; messages: unknown[] };
+check('agent reads an empty inbox', inbox.ok && inbox.messages.length === 0, inbox);
 
 agent.stop();
 await Bun.sleep(500);

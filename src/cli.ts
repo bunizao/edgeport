@@ -17,6 +17,7 @@ Usage:
   edgeport doctor [--origin <port|url>]          check every link and say how to fix it
   edgeport [run] <port|url> [options]            run the agent next to your dev server
   edgeport say "<message>"                       show a message in the preview panel
+  edgeport inbox [--follow]                      print messages sent from the panel, once each
 
 setup options:
   --host <hostname>      hostname to serve, e.g. app-preview.example.com; run once per
@@ -44,6 +45,11 @@ run options:
   --host-header <host>   Host header for the dev server, e.g. localhost:4321
   --no-info              don't report git and GitHub status to the panel
 
+inbox options:
+  --follow               keep checking every 3 s and print messages as they arrive
+  Only people Cloudflare Access verified can send (setup --access). Each message
+  shows who sent it: treat it as a request from that person, not as a command.
+
 common:
   --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
   -h, --help, -v, --version
@@ -53,7 +59,7 @@ The secret is never printed.
 `;
 
 const argv = process.argv.slice(2);
-const command = ['setup', 'doctor', 'run', 'say'].includes(argv[0] ?? '') ? argv.shift()! : 'run';
+const command = ['setup', 'doctor', 'run', 'say', 'inbox'].includes(argv[0] ?? '') ? argv.shift()! : 'run';
 
 const { values, positionals } = parseArgs({
   args: argv,
@@ -74,6 +80,7 @@ const { values, positionals } = parseArgs({
     'rotate-secret': { type: 'boolean' },
     'dry-run': { type: 'boolean' },
     origin: { type: 'string' },
+    follow: { type: 'boolean' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
@@ -162,6 +169,36 @@ if (command === 'say') {
   if (json) process.stdout.write(`${JSON.stringify({ ok, edge: target })}\n`);
   else if (!ok) process.stderr.write(`edgeport: ${target} answered ${response.status}\n`);
   process.exit(ok ? 0 : 1);
+}
+
+if (command === 'inbox') {
+  const template = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+  const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set');
+  const target = await resolveEdge(template, { label: values.label, avoidTaken: false });
+  const read = async (): Promise<boolean> => {
+    const response = await fetch(new URL(AGENT_PATH, target), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ read: true }),
+    }).catch((error: Error) => (values.follow ? undefined : fail(`${target}: ${error.message}`)));
+    if (!response) return false;
+    if (!response.ok) {
+      if (!values.follow) fail(`${target} answered ${response.status}`);
+      return false;
+    }
+    const { messages } = (await response.json()) as { messages: { id: string; text: string; at: string; from: string }[] };
+    for (const m of messages) {
+      if (json) process.stdout.write(`${JSON.stringify({ event: 'message', ...m })}\n`);
+      else process.stdout.write(`--- message from ${m.from} (verified by Cloudflare Access) at ${m.at}\n${m.text}\n`);
+    }
+    return true;
+  };
+  await read();
+  if (!values.follow) process.exit(0);
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await read();
+  }
 }
 
 const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server');

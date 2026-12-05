@@ -56,6 +56,9 @@ export interface AgentInfo {
 /** Path on the edge that serves the panel's JSON. */
 export const INFO_PATH = '/_edgeport/info';
 
+/** Path on the edge where the panel posts messages for the agent. */
+export const INBOX_PATH = '/_edgeport/inbox';
+
 export type HeaderList = [string, string][];
 
 export interface RequestHead {
