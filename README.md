@@ -9,26 +9,42 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/bunizao/edgeport)
 
-Expose a local dev server at **your own Cloudflare hostname** over a single
-outbound WebSocket. Hot reload works, and so does everything else your
-browser does: streaming responses, cookies, redirects, and WebSockets such as
-Vite HMR.
+## The problem it solves
 
+You want to open your dev server on a phone, a tablet or a colleague's laptop,
+with hot reload, at a URL that never changes. The usual answer is a tunnel
+daemon such as `cloudflared` or `ngrok`. Those dial their own edge ports with
+their own TLS, so they fail wherever the only way out is an HTTPS proxy:
+cloud dev containers, CI sandboxes, AI coding agents' workspaces, locked-down
+corporate networks.
+
+edgeport needs nothing but one ordinary outbound `wss://` connection to a
+Cloudflare Worker you own. If the machine can open a web page, it can share
+its dev server, and the preview keeps your own hostname every time.
+
+- **Your own hostname**, such as `dev.example.com`, on your own Cloudflare account.
+- **Everything a browser does works**: hot reload over WebSockets (Vite HMR),
+  streaming responses, cookies, redirects, uploads.
+- **Works behind HTTPS proxies**: honours `HTTPS_PROXY` and `NO_PROXY`.
+- **One Worker for all your projects**: each hostname gets its own relay.
+- **Fast first loads** for unbundled dev servers, with a loading hint.
+
+## How it works
+
+```mermaid
+flowchart LR
+    B["Browser<br/>(any device)"] -- "HTTPS / WSS" --> W["edgeport Worker<br/>dev.example.com"]
+    W --> D[("Durable Object<br/>one per hostname")]
+    A["edgeport agent"] -- "one outbound wss://<br/>(HTTPS_PROXY ok)" --> D
+    A -- "HTTP / WS" --> O["Your dev server<br/>localhost:4321"]
 ```
-browser ──https──▶ dev.example.com ──▶ edgeport Worker + Durable Object
-                                              ▲
-                                              │ one outbound wss:// (HTTPS_PROXY ok)
-                                              │
-                                  edgeport agent ──▶ localhost:4321 (your dev server)
-```
 
-## Why
+The agent runs next to your dev server and dials the Worker. Every request to
+the hostname is multiplexed over that one socket: HTTP with streaming bodies
+in both directions, and browser WebSockets bridged frame by frame.
 
-Tunnel daemons such as `cloudflared` dial their own edge ports with their own
-TLS, so they fail in sandboxes and cloud dev containers whose only way out is
-an HTTPS proxy. edgeport only needs one ordinary `wss://` connection to a
-Worker you own, so it runs anywhere that can open a web page, and the preview
-URL stays the same every time.
+> Setting this up with an AI coding agent? Point it at [AGENTS.md](AGENTS.md):
+> a step-by-step checklist with the checks to run after each step.
 
 ## Setup
 
@@ -42,7 +58,6 @@ URL stays the same every time.
    openssl rand -base64 32 | bunx wrangler secret put EDGEPORT_SECRET
    ```
 
-   One Worker can serve several hostnames; each gets its own Durable Object.
    To keep the preview private, put a Cloudflare Access application in front
    of the hostname, and add a bypass policy for the path `/_edgeport/connect`
    (the agent authenticates there with the secret instead).
@@ -59,6 +74,28 @@ URL stays the same every time.
 
 The agent reconnects on its own with backoff. While no agent is connected the
 hostname shows a small page that reloads itself every few seconds.
+
+## Several projects, one Worker
+
+Each hostname gets its own Durable Object, so give every project its own
+hostname and point them all at the same Worker. With one wildcard route,
+adding a project is a single DNS record:
+
+```jsonc
+// wrangler.jsonc
+"routes": [{ "pattern": "*-preview.example.com/*", "zone_name": "example.com" }]
+```
+
+```sh
+npx @bunizao/edgeport 4321 --edge https://blog-preview.example.com
+npx @bunizao/edgeport 5173 --edge https://app-preview.example.com
+```
+
+Create a proxied DNS record (orange cloud) for each name, for example an
+`AAAA` record pointing at `100::`. Prefer one-level names such as
+`app-preview.example.com`: Cloudflare's free certificate covers
+`*.example.com` but not `*.preview.example.com`. All hostnames share one
+`EDGEPORT_SECRET`.
 
 ## What reaches your dev server
 

@@ -2,7 +2,9 @@
   "name": "@bunizao/edgeport",
   "version": "0.1.0",
   "repository": "github:bunizao/edgeport",
-  "publishConfig": { "access": "public" },
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Expose a local dev server at your own Cloudflare hostname over a single outbound WebSocket. Hot reload included, works behind HTTPS proxies.",
   "type": "module",
   "license": "MIT",
@@ -12,7 +14,8 @@
   "files": [
     "dist",
     "src",
-    "wrangler.jsonc"
+    "wrangler.jsonc",
+    "AGENTS.md"
   ],
   "engines": {
     "node": ">=22"
