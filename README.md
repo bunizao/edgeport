@@ -108,6 +108,12 @@ bun run test:e2e   # starts wrangler dev and a test origin, then exercises the r
 bun run build      # bundle the CLI into dist/
 ```
 
+## Release
+
+Bump `version` in `package.json`, merge, then publish a GitHub release tagged
+`v<version>`. The Release workflow builds, tests and publishes to npm with
+provenance through npm trusted publishing.
+
 ## Protocol
 
 Every frame on the agent socket is binary: one type byte, a 32-bit stream id,
