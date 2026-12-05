@@ -7,6 +7,7 @@
 // frame by frame.
 
 import { DurableObject } from 'cloudflare:workers';
+import { cleanText } from './worker-text';
 import {
   AGENT_PATH,
   INFO_PATH,
@@ -186,7 +187,7 @@ export class Relay extends DurableObject<Env> {
     const body = (await request.json().catch(() => ({}))) as { say?: unknown; pair?: unknown; inbox?: { wait?: unknown } };
 
     if (typeof body.say === 'string') {
-      const text = body.say.trim().slice(0, 2000);
+      const text = cleanText(body.say);
       if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
       const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-30);
       await this.ctx.storage.put('messages', messages);
@@ -251,7 +252,7 @@ export class Relay extends DurableObject<Env> {
     if (this.recentWrites.length >= 20) return Response.json({ ok: false, error: 'slow down' }, { status: 429, headers });
     this.recentWrites.push(now);
     const body = (await request.json().catch(() => ({}))) as { text?: unknown };
-    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+    const text = typeof body.text === 'string' ? cleanText(body.text) : '';
     if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
     const inbox = ((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []).concat({ text, at: new Date(now).toISOString(), from, read: false }).slice(-50);
     await this.ctx.storage.put('inbox', inbox);

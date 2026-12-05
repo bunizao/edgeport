@@ -43,3 +43,10 @@ test('proxy selection honours NO_PROXY and loopback', () => {
   expect(proxyFor('ws://127.0.0.1:8787/x')).toBeUndefined();
   process.env = saved;
 });
+
+test('panel text drops control and bidi characters', async () => {
+  const { cleanText } = await import('../src/worker-text');
+  expect(cleanText('  ok‮gnp.exe\u0007 ')).toBe('okgnp.exe');
+  expect(cleanText('line\nbreak')).toBe('line\nbreak');
+  expect(cleanText('x'.repeat(3000)).length).toBe(2000);
+});

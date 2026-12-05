@@ -1,4 +1,7 @@
 // End-to-end check against a running `wrangler dev` edge on :8787.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Agent } from '../src/agent';
 import { startOrigin } from './origin';
 
@@ -9,7 +12,7 @@ let EDGE = process.env.EDGE;
 const SECRET = process.env.EDGEPORT_SECRET ?? 'test-secret';
 if (!EDGE) {
   const port = 8790 + Math.floor(Math.random() * 100);
-  wrangler = Bun.spawn(['bunx', 'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--var', `EDGEPORT_SECRET:${SECRET}`], { stdout: 'pipe', stderr: 'pipe' });
+  wrangler = Bun.spawn(['bunx', 'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--var', `EDGEPORT_SECRET:${SECRET}`, '--persist-to', mkdtempSync(join(tmpdir(), 'edgeport-e2e-'))], { stdout: 'pipe', stderr: 'pipe' });
   EDGE = `http://127.0.0.1:${port}`;
   for (let i = 0; ; i++) {
     if (i > 120) throw new Error('wrangler dev did not start');
