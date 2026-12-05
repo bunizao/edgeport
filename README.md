@@ -27,6 +27,7 @@ its dev server, and the preview keeps your own hostname every time.
   streaming responses, cookies, redirects, uploads.
 - **Works behind HTTPS proxies**: honours `HTTPS_PROXY` and `NO_PROXY`.
 - **One Worker for all your projects**: each hostname gets its own relay.
+- **Private when you want it**: verifies Cloudflare Access tokens at the edge.
 - **Fast first loads** for unbundled dev servers, with a loading hint.
 
 ## How it works
@@ -58,9 +59,7 @@ in both directions, and browser WebSockets bridged frame by frame.
    openssl rand -base64 32 | bunx wrangler secret put EDGEPORT_SECRET
    ```
 
-   To keep the preview private, put a Cloudflare Access application in front
-   of the hostname, and add a bypass policy for the path `/_edgeport/connect`
-   (the agent authenticates there with the secret instead).
+   To keep the preview private, see [Cloudflare Access](#cloudflare-access).
 
 2. Run the agent next to your dev server:
 
@@ -96,6 +95,33 @@ Create a proxied DNS record (orange cloud) for each name, for example an
 `app-preview.example.com`: Cloudflare's free certificate covers
 `*.example.com` but not `*.preview.example.com`. All hostnames share one
 `EDGEPORT_SECRET`.
+
+## Cloudflare Access
+
+Previews are public by default. To make one private:
+
+1. In Zero Trust, add a self-hosted Access application for the hostname
+   (or `*-preview.example.com`) with the policy you want, and copy its
+   **Audience (AUD) tag**.
+2. Add a second application for the path `/_edgeport/connect` on the same
+   hostname with a **Bypass** policy. The agent signs in there with
+   `EDGEPORT_SECRET` instead.
+3. Tell the Worker to verify Access tokens too:
+
+   ```sh
+   bunx wrangler secret put EDGEPORT_ACCESS_TEAM_DOMAIN   # myteam.cloudflareaccess.com
+   bunx wrangler secret put EDGEPORT_ACCESS_AUD           # the AUD tag; several: comma-separated
+   ```
+
+   (Plain variables in `wrangler.jsonc` work too; neither value is secret.)
+
+With both set, the Worker checks the Access JWT (signature against your
+team's keys, audience, issuer and expiry) on every request except the agent
+endpoint, and answers 403 without a valid one. That keeps the preview closed
+where Access does not sit in front of it, such as the `workers.dev` URL.
+The verified identity reaches your dev server as `X-Edgeport-Access-Email`
+(or `X-Edgeport-Access-Common-Name` for service tokens) and
+`X-Edgeport-Access-Sub`; the edge drops these headers when a client sends them.
 
 ## What reaches your dev server
 

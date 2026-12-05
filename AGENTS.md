@@ -60,11 +60,19 @@ Do the steps in order and run each check before moving on.
    - Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/` returns
      `502` and the body says "No agent is connected".
 
-5. **Make the secret available where the agent runs**, as the environment
+5. **Optional: make it private with Cloudflare Access.** Ask the person.
+   If yes: an Access application on the hostname, a Bypass application on
+   `<host>/_edgeport/connect`, then set `EDGEPORT_ACCESS_TEAM_DOMAIN` and
+   `EDGEPORT_ACCESS_AUD` on the Worker (README, "Cloudflare Access").
+   - Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/` returns a
+     redirect to `*.cloudflareaccess.com` (Access) and the `workers.dev` URL
+     returns `403` (Worker check).
+
+6. **Make the secret available where the agent runs**, as the environment
    variable `EDGEPORT_SECRET`: the cloud environment's secret settings, or a
    git-ignored `.env.local` locally. Never commit it.
 
-6. **Start the dev server, then the agent.**
+7. **Start the dev server, then the agent.**
    ```sh
    npx @bunizao/edgeport <port> --edge https://<host>
    ```
@@ -75,12 +83,12 @@ Do the steps in order and run each check before moving on.
    - Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/` now
      returns what the dev server returns locally (usually `200`).
 
-7. **Verify hot reload** if the person cares about it: load the page in a
+8. **Verify hot reload** if the person cares about it: load the page in a
    headless browser, change a CSS file, and confirm the style updates without
    a full reload. Revert the change.
 
-8. **Tell the person** the URL, how to start it again (the command or script
-   from step 6), and where the secret lives.
+9. **Tell the person** the URL, how to start it again (the command or script
+   from step 7), and where the secret lives.
 
 ### Troubleshooting
 
@@ -92,7 +100,8 @@ Do the steps in order and run each check before moving on.
 | `Invalid Host header` or 403 from the dev server | Same as above |
 | Agent cannot connect behind a proxy | Check `HTTPS_PROXY` is set and the edge host is not in `NO_PROXY` |
 | First load is slow | Expected once per page: later loads use learned preloads. Keep `EDGEPORT_FIRST_LOAD` unset |
-| `Cloudflare Access` login page instead of the app for the agent | Add an Access bypass policy for the path `/_edgeport/connect` |
+| Agent gets a Cloudflare Access login page or 302 | Add the Bypass application for the path `/_edgeport/connect` |
+| Browser gets the edgeport "Sign-in required" 403 | `EDGEPORT_ACCESS_AUD` does not match the Access application's AUD tag, or the hostname has no Access application |
 
 ### Rules
 
@@ -107,6 +116,7 @@ Do the steps in order and run each check before moving on.
 - Bun is the package manager. Node >= 22 runs the published CLI.
 - `src/worker.ts` (Worker + Durable Object) and `src/agent.ts` (agent) share
   `src/protocol.ts`. A wire change must bump `PROTOCOL_VERSION`.
+- `src/access.ts` verifies Cloudflare Access JWTs; `test/access.test.ts` covers it.
 - `src/first-load.ts` holds learned preloads, origin warming and the loading hint.
 - Before a PR: `bun run check`, `bun run test`, `bun run test:e2e` (starts
   `wrangler dev` and a test origin), `bun run build`.

@@ -24,7 +24,7 @@
     "prepack": "bun run build",
     "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external undici",
     "check": "tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
-    "test": "bun test test/protocol.test.ts",
+    "test": "bun test test/protocol.test.ts test/access.test.ts",
     "test:e2e": "bun test/e2e.ts",
     "dev:edge": "wrangler dev --port 8787",
     "deploy": "wrangler deploy"
