@@ -7,6 +7,7 @@ import pkg from '../package.json';
 import { doctor } from '../src/doctor';
 import { readEnvFile } from '../src/env-file';
 import { EDGEPORT_VERSION } from '../src/protocol';
+import { fillEdge, resolveEdge, slug } from '../src/name';
 import { matchesPattern, setup, type SetupOptions } from '../src/setup';
 
 interface Call {
@@ -152,6 +153,10 @@ describe('setup', () => {
     const wild = await setup(base(cf.fetcher, { host: '*-preview.example.com' }));
     expect(wild.ok).toBe(true);
     expect(cf.state.routes).toEqual([{ id: 'r0', pattern: '*-preview.example.com/*', script: 'edgeport' }]);
+    expect(wild.edge).toBe('https://*-preview.example.com');
+    expect(readEnvFile(envFile).EDGEPORT_EDGE).toBe('https://*-preview.example.com');
+    expect(cf.state.dns).toEqual([{ id: 'd', type: 'AAAA', name: '*.example.com', content: '100::', proxied: true, comment: 'edgeport: names for agents' } as never]);
+    cf.state.dns.length = 0;
     const one = await setup(base(cf.fetcher, { host: 'blog-preview.example.com' }));
     expect(one.ok).toBe(true);
     expect(cf.state.domains).toEqual([]);
@@ -247,4 +252,21 @@ test('route patterns match hostnames', () => {
 
 test('the edge reports the package version', () => {
   expect(EDGEPORT_VERSION).toBe(pkg.version);
+});
+
+describe('wildcard edges', () => {
+  test('fill in a DNS-safe name', () => {
+    expect(slug('claude/Project_thread ydltox')).toBe('claude-project-thread-ydltox');
+    expect(fillEdge('https://*-preview.example.com', 'feat/login')).toBe('https://feat-login-preview.example.com');
+    expect(new URL(fillEdge('https://*-preview.example.com', 'x'.repeat(100))).hostname.split('.')[0]!.length).toBe(63);
+    expect(fillEdge('https://*-preview.example.com', '///')).toBe('https://preview-preview.example.com');
+  });
+
+  test('a name an agent already serves gets a suffix', async () => {
+    const busy = new Set(['https://main-preview.example.com', 'https://main-2-preview.example.com']);
+    const fetcher = (async (input: URL) => Response.json({ agentConnected: busy.has(input.origin) })) as unknown as typeof fetch;
+    expect(await resolveEdge('https://*-preview.example.com', { label: 'main', secret: 's', fetcher })).toBe('https://main-3-preview.example.com');
+    expect(await resolveEdge('https://*-preview.example.com', { label: 'main', secret: 's', fetcher, avoidTaken: false })).toBe('https://main-preview.example.com');
+    expect(await resolveEdge('https://dev.example.com', { label: 'main', secret: 's', fetcher })).toBe('https://dev.example.com');
+  });
 });

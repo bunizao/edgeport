@@ -49,6 +49,13 @@ Run these in the project's folder.
      person to copy `EDGEPORT_EDGE` and `EDGEPORT_SECRET` from it into the
      environment's secret settings. Do not print the secret yourself.
 
+   If several branches or sessions need previews at the same time, ask once
+   for a wildcard: `setup --host "*-preview.example.com"`. After that every
+   agent serves `<git branch>-preview.example.com` by itself (taken names get
+   `-2`, `-3`); with `--json` the first line is `{"event":"edge","url":...}`.
+   One hostname serves one agent at a time, so never share a concrete host
+   between running sessions.
+
 2. **Start the dev server, then the agent** (keep both running).
    ```sh
    npx @bunizao/edgeport <port>

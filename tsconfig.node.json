@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "DOM"], "types": ["node", "bun"] },
-  "include": ["src/agent.ts", "src/socket.ts", "src/cli.ts", "src/protocol.ts", "src/setup.ts", "src/doctor.ts", "src/cloudflare.ts", "src/env-file.ts", "src/access.ts", "test"]
+  "include": ["src/agent.ts", "src/socket.ts", "src/cli.ts", "src/protocol.ts", "src/setup.ts", "src/doctor.ts", "src/cloudflare.ts", "src/env-file.ts", "src/name.ts", "src/access.ts", "test"]
 }

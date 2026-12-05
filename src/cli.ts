@@ -7,6 +7,7 @@ import { EDGEPORT_VERSION } from './protocol';
 import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 import { TOKEN_URL } from './cloudflare';
+import { isWildcardEdge, resolveEdge } from './name';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
 over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
@@ -19,21 +20,25 @@ Usage:
 setup options:
   --host <hostname>      hostname to serve, e.g. app-preview.example.com; run once per
                          project, all on the same Worker. Omit for workers.dev only.
-                         A wildcard such as "*-preview.example.com" adds a route.
+                         A wildcard such as "*-preview.example.com" lets every agent
+                         pick its own name (its git branch) with no further setup.
   --route                attach with a Worker route instead of a Custom Domain
                          (use when the hostname already has a DNS record)
   --access <who,...>     protect it with Cloudflare Access: emails or @domains
   --no-access            turn Access verification off
   --first-load <on|off>  learned preloads and loading hint (default on)
   --name <worker>        Worker name (default edgeport)
-  --env-file <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
+  --env-path <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
   --rotate-secret        generate a new secret even if the env file has one
   --dry-run              show what would change, change nothing
   needs CLOUDFLARE_API_TOKEN (edgeport setup without it prints a link that creates one),
   and CLOUDFLARE_ACCOUNT_ID when the token sees several accounts
 
 run options:
-  --edge <url>           edgeport hostname (env EDGEPORT_EDGE)
+  --edge <url>           edgeport hostname (env EDGEPORT_EDGE); with a *, such as
+                         https://*-preview.example.com, the agent fills in its name
+  --label <name>         name for a wildcard edge (default: git branch); taken names
+                         get -2, -3, ...
   --host-header <host>   Host header for the dev server, e.g. localhost:4321
 
 common:
@@ -59,7 +64,8 @@ const { values, positionals } = parseArgs({
     'no-access': { type: 'boolean' },
     'first-load': { type: 'string' },
     name: { type: 'string' },
-    'env-file': { type: 'string' },
+    'env-path': { type: 'string' },
+    label: { type: 'string' },
     'rotate-secret': { type: 'boolean' },
     'dry-run': { type: 'boolean' },
     origin: { type: 'string' },
@@ -86,7 +92,7 @@ const fail = (message: string): never => {
 };
 const toOrigin = (raw: string) => (/^\d+$/.test(raw) ? `http://127.0.0.1:${raw}` : raw);
 
-const envFile = values['env-file'] ?? '.env.local';
+const envFile = values['env-path'] ?? '.env.local';
 loadEdgeportEnv();
 await prepareSockets();
 
@@ -120,8 +126,9 @@ if (command === 'setup') {
 }
 
 if (command === 'doctor') {
+  const rawEdge = values.edge ?? process.env.EDGEPORT_EDGE;
   const result = await doctor({
-    edge: values.edge ?? process.env.EDGEPORT_EDGE,
+    edge: rawEdge && isWildcardEdge(rawEdge) ? await resolveEdge(rawEdge, { label: values.label, avoidTaken: false }) : rawEdge,
     secret: process.env.EDGEPORT_SECRET,
     origin: values.origin ? toOrigin(values.origin) : positionals[0] ? toOrigin(positionals[0]) : undefined,
   });
@@ -137,8 +144,10 @@ if (command === 'doctor') {
 
 const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server');
 const origin = toOrigin(rawOrigin);
-const edge = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+const edgeTemplate = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
 const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set: run edgeport setup, or set it in .env.local');
+const edge = await resolveEdge(edgeTemplate, { label: values.label, secret }).catch((error: Error) => fail(error.message));
+if (json) process.stdout.write(`${JSON.stringify({ event: 'edge', url: edge, at: new Date().toISOString() })}\n`);
 
 const agent = new Agent({
   edge,

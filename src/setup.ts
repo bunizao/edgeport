@@ -292,7 +292,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
           : undefined;
       return failed(options.route || wildcard ? 'route' : 'custom domain', error, fix);
     }
-    result.edge = wildcard ? undefined : `https://${host}`;
+    result.edge = `https://${host}`;
   } else {
     result.edge = result.workersDev;
   }
@@ -313,7 +313,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     });
   }
 
-  if (wildcard) next.push(`for each project, run setup again with a concrete --host matching ${host} (adds its DNS record)`);
+  if (wildcard) next.push(`each agent picks its own name: npx @bunizao/edgeport <port> serves https://${host!.replace('*', '<git branch>')} (or pass --label)`);
   next.push('start your dev server, then: npx @bunizao/edgeport <port>');
   next.push('check everything with: npx @bunizao/edgeport doctor');
   result.ok = true;
@@ -380,7 +380,7 @@ async function ensureRoute(cf: Cloudflare, zone: Zone, host: string, options: Se
     record({ step: 'route', status: 'done', detail: pattern });
   }
 
-  if (host.includes('*')) return;
+  if (host.includes('*')) return ensureWildcardDns(cf, zone, host, options, record);
   const records = await cf.get<{ id: string; type: string; proxied: boolean }[]>(`${z}/dns_records?name=${encodeURIComponent(host)}`, 'DNS: Edit');
   const proxied = records.find((r) => r.proxied);
   if (proxied) {
@@ -392,6 +392,28 @@ async function ensureRoute(cf: Cloudflare, zone: Zone, host: string, options: Se
   } else {
     await cf.request('POST', `${z}/dns_records`, { type: 'AAAA', name: host, content: '100::', proxied: true, comment: 'edgeport' }, 'DNS: Edit');
     record({ step: 'dns', status: 'done', detail: `${host} AAAA 100:: proxied` });
+  }
+}
+
+// A wildcard route needs every name under it to resolve to Cloudflare: one
+// proxied wildcard record does that, so agents can pick names on their own.
+async function ensureWildcardDns(cf: Cloudflare, zone: Zone, host: string, options: SetupOptions, record: (step: Step) => Step): Promise<void> {
+  const [first, ...rest] = host.split('.');
+  if (!first!.includes('*') || rest.some((label) => label.includes('*'))) {
+    throw new Error(`put the * in the first label of --host, e.g. *-preview.${zone.name}`);
+  }
+  const name = ['*', ...rest].join('.');
+  const records = await cf.get<{ id: string; type: string; proxied: boolean; content: string }[]>(`/zones/${zone.id}/dns_records?name=${encodeURIComponent(name)}`, 'DNS: Edit');
+  const proxied = records.find((r) => r.proxied);
+  if (proxied) {
+    record({ step: 'dns', status: 'unchanged', detail: `${name} (${proxied.type}, proxied)` });
+  } else if (records.length) {
+    throw new Error(`${name} has DNS records but none is proxied (orange cloud); proxy it, or add a proxied record for each name`);
+  } else if (options.dryRun) {
+    record({ step: 'dns', status: 'planned', detail: `${name} AAAA 100:: proxied` });
+  } else {
+    await cf.request('POST', `/zones/${zone.id}/dns_records`, { type: 'AAAA', name, content: '100::', proxied: true, comment: 'edgeport: names for agents' }, 'DNS: Edit');
+    record({ step: 'dns', status: 'done', detail: `${name} AAAA 100:: proxied (names without their own record reach Cloudflare)` });
   }
 }
 

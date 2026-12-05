@@ -49,7 +49,7 @@ edgeport <port|url>            run the agent next to your dev server
 | Option | |
 | --- | --- |
 | `--access you@x.com,@x.com` | private: Cloudflare Access sign-in for these emails or domains (`--no-access` to undo) |
-| `--host "*-preview.example.com"` | wildcard route: each project's `setup --host blog-preview.example.com` then only adds DNS |
+| `--host "*-preview.example.com"` | wildcard: every agent serves `<git branch>-preview.example.com` on its own, so parallel branches and sessions each get a URL with no further setup (`--label` picks another name) |
 | `--host-header localhost:4321` | for dev servers that reject other hosts (Vite `allowedHosts`) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
 
