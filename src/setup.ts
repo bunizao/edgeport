@@ -313,6 +313,15 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     });
   }
 
+  if (host && zone && host.split('.').length > zone.name.split('.').length + 1) {
+    const covering = ['*', ...host.split('.').slice(1)].join('.');
+    record({
+      step: 'certificate',
+      status: 'skipped',
+      detail: `Universal SSL covers ${zone.name} and *.${zone.name} only, not ${host}`,
+      fix: `order an edge certificate for ${covering} (SSL/TLS > Edge Certificates > Order; needs Advanced Certificate Manager), or use a one-level name such as ${host.split('.')[0]}-${host.split('.').slice(1).join('-').replace(`-${zone.name.replace(/\./g, '-')}`, '')}.${zone.name}`,
+    });
+  }
   if (wildcard) next.push(`each agent picks its own name: npx @bunizao/edgeport <port> serves https://${host!.replace('*', '<git branch>')} (or pass --label)`);
   next.push('start your dev server, then: npx @bunizao/edgeport <port>');
   next.push('check everything with: npx @bunizao/edgeport doctor');
