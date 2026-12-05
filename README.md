@@ -24,7 +24,9 @@ containers and AI agents' sandboxes. All it needs is one outbound `wss://`.
 
 Open `https://dev.example.com`. `setup` deploys the Worker, attaches the
 hostname and saves `EDGEPORT_EDGE` and `EDGEPORT_SECRET` to a git-ignored
-`.env.local`. Rerun it any time; it is idempotent.
+`.env.local`. Rerun it any time; it is idempotent and keeps an existing
+`EDGEPORT_SECRET`. On other machines or cloud environments, set the same two
+variables and run the agent.
 
 ### Or let your agent do it
 

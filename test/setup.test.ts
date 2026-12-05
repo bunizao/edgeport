@@ -127,6 +127,19 @@ describe('setup', () => {
     expect(readEnvFile(envFile).EDGEPORT_SECRET).toBe(env.EDGEPORT_SECRET!);
   });
 
+  test('EDGEPORT_SECRET in the environment is reused instead of rotated', async () => {
+    const cf = fakeCloudflare();
+    process.env.EDGEPORT_SECRET = 'from-env';
+    try {
+      const result = await setup(base(cf.fetcher, { host: 'app-preview.example.com' }));
+      expect(result.ok).toBe(true);
+      expect(cf.state.secret).toBe('from-env');
+      expect(readEnvFile(envFile).EDGEPORT_SECRET).toBe('from-env');
+    } finally {
+      delete process.env.EDGEPORT_SECRET;
+    }
+  });
+
   test('a second project on the same Worker adds only its hostname', async () => {
     const cf = fakeCloudflare();
     await setup(base(cf.fetcher, { host: 'a-preview.example.com' }));

@@ -141,9 +141,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     record({ step: 'zone', status: 'unchanged', detail: zone.name });
   }
 
-  // 3. Secret: reuse what the env file has unless asked to rotate.
+  // 3. Secret: reuse EDGEPORT_SECRET from the environment or the env file
+  // unless asked to rotate, so every machine that has it keeps working.
   const env = readEnvFile(options.envFile);
-  let secret = env.EDGEPORT_SECRET;
+  const fromProcess = Boolean(process.env.EDGEPORT_SECRET);
+  let secret = process.env.EDGEPORT_SECRET || env.EDGEPORT_SECRET;
   const newSecret = !secret || options.rotateSecret;
   if (newSecret) secret = randomSecret();
 
@@ -230,11 +232,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
 
   // 6. Secret on the Worker
   if (options.dryRun) {
-    record({ step: 'secret', status: 'planned', detail: newSecret ? 'generate a new secret' : `reuse the secret in ${options.envFile}` });
+    record({ step: 'secret', status: 'planned', detail: newSecret ? 'generate a new secret' : `reuse EDGEPORT_SECRET from ${fromProcess ? 'the environment' : options.envFile}` });
   } else {
     try {
       await cf.request('PUT', `${a}/workers/scripts/${options.name}/secrets`, { name: 'EDGEPORT_SECRET', text: secret, type: 'secret_text' }, 'Workers Scripts: Edit');
-      record({ step: 'secret', status: 'done', detail: newSecret ? 'generated a new secret' : `kept the secret from ${options.envFile}` });
+      record({ step: 'secret', status: 'done', detail: newSecret ? 'generated a new secret' : `kept EDGEPORT_SECRET from ${fromProcess ? 'the environment' : options.envFile}` });
     } catch (error) {
       return failed('secret', error);
     }
