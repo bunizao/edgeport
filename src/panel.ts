@@ -23,13 +23,13 @@ var d=document,P='['+cfg.label+'] ',open=false,state={};
 try{open=localStorage.getItem('edgeport-panel')==='open'}catch(e){}
 
 // Tab title: keep the prefix even when the page changes its title.
-function fixTitle(){if(d.title.indexOf(P)!==0)d.title=P+d.title}
+function fixTitle(){var t=d.querySelector('title');if(t&&t.text.indexOf(P)!==0)t.text=P+t.text}
 fixTitle();
 new MutationObserver(fixTitle).observe(d.documentElement,{subtree:true,childList:true,characterData:true});
 
 // Favicon: the page's icon with a dot in the label's colour.
 function badge(){
-  var links=[].slice.call(d.querySelectorAll('link[rel~="icon"]')).filter(function(l){return !l.hasAttribute('data-edgeport')});
+  var links=[].slice.call(d.querySelectorAll('link[rel~="icon"]')).filter(function(l){return !l.hasAttribute('data-edgeport-icon')});
   var src=links.length?links[links.length-1].href:'/favicon.ico';
   var c=d.createElement('canvas');c.width=c.height=64;var g=c.getContext('2d');if(!g)return;
   function finish(){
@@ -37,8 +37,8 @@ function badge(){
     g.beginPath();g.arc(48,48,11,0,7);g.fillStyle=cfg.color;g.fill();
     var url;try{url=c.toDataURL('image/png')}catch(e){return}
     links.forEach(function(l){l.parentNode&&l.parentNode.removeChild(l)});
-    var mine=d.querySelector('link[data-edgeport]')||d.createElement('link');
-    mine.rel='icon';mine.setAttribute('data-edgeport','');mine.href=url;d.head.appendChild(mine);
+    var mine=d.querySelector('link[data-edgeport-icon]')||d.createElement('link');
+    mine.rel='icon';mine.setAttribute('data-edgeport-icon','');mine.href=url;d.head.appendChild(mine);
   }
   var img=new Image();
   img.onload=function(){try{g.drawImage(img,0,0,64,64)}catch(e){}finish()};
@@ -48,7 +48,7 @@ function badge(){
 }
 
 // Panel
-var host=d.createElement('div');host.setAttribute('data-edgeport','');
+var host=d.createElement('div');host.setAttribute('data-edgeport-panel-host','');
 host.style.cssText='position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646';
 var root=host.attachShadow({mode:'open'});
 root.innerHTML='<style>'+
