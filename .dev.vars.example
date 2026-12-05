@@ -1,0 +1,2 @@
+# Shared secret the agent presents. Generate one with: openssl rand -base64 32
+EDGEPORT_SECRET=

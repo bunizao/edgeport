@@ -1,0 +1,42 @@
+// Test origin: plain, streaming, echo, cookies and a WebSocket echo.
+export function startOrigin(port = 0) {
+  return Bun.serve({
+    port,
+    hostname: '127.0.0.1',
+    fetch(req, server) {
+      const url = new URL(req.url);
+      if (url.pathname === '/ws') {
+        const protocol = req.headers.get('sec-websocket-protocol')?.split(',')[0]?.trim();
+        if (server.upgrade(req, { headers: protocol ? { 'sec-websocket-protocol': protocol } : undefined })) return;
+        return new Response('upgrade failed', { status: 400 });
+      }
+      if (url.pathname === '/hello') {
+        return Response.json({ host: req.headers.get('host'), cfRay: req.headers.get('cf-ray'), xfh: req.headers.get('x-forwarded-host'), query: url.search });
+      }
+      if (url.pathname === '/cookies') {
+        const h = new Headers();
+        h.append('set-cookie', 'a=1; Path=/');
+        h.append('set-cookie', 'b=2; Path=/');
+        return new Response('ok', { headers: h });
+      }
+      if (url.pathname === '/echo') return new Response(req.body, { headers: { 'content-type': req.headers.get('content-type') ?? 'application/octet-stream' } });
+      if (url.pathname === '/stream') {
+        let n = 0;
+        return new Response(new ReadableStream({
+          async pull(c) {
+            if (n === 3) return c.close();
+            await Bun.sleep(300);
+            c.enqueue(new TextEncoder().encode(`chunk${n++}@${Date.now()}\n`));
+          },
+        }));
+      }
+      if (url.pathname === '/big') return new Response(new Uint8Array(5 * 1024 * 1024).fill(7));
+      if (url.pathname === '/redirect') return new Response(null, { status: 302, headers: { location: '/hello' } });
+      if (url.pathname === '/empty') return new Response(null, { status: 204 });
+      return new Response('not found', { status: 404 });
+    },
+    websocket: {
+      message(ws, msg) { ws.send(typeof msg === 'string' ? `echo:${msg}` : msg); },
+    },
+  });
+}

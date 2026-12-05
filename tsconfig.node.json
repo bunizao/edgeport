@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2023", "DOM"], "types": ["node", "bun"] },
+  "include": ["src/agent.ts", "src/socket.ts", "src/cli.ts", "src/protocol.ts", "test"]
+}
