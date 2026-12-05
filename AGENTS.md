@@ -18,16 +18,15 @@ Ask once, up front, for whatever is missing.
 
 | Item | Example | Notes |
 | --- | --- | --- |
-| `CLOUDFLARE_API_TOKEN` in the environment | | permissions below; never ask them to paste it in chat |
+| `CLOUDFLARE_API_TOKEN` in the environment | | see below; never ask them to paste it in chat |
 | `CLOUDFLARE_ACCOUNT_ID` | | only if the token sees several accounts |
 | Preview hostname | `app-preview.example.com` | on a zone in that account; one per project |
 | Dev server port | `4321` (Astro), `5173` (Vite), `3000` (Next.js) | |
 | Private or public? | `you@example.com,@company.com` | optional: who may open it |
 
-Token permissions: **Workers Scripts: Edit** (account), **Zone: Read**,
-**Workers Routes: Edit** and **DNS: Edit** (zone). With `--access` also
-**Access: Apps and Policies: Edit** and **Access: Organizations, Identity
-Providers, and Groups: Read** (account).
+No token yet? Run `npx @bunizao/edgeport setup` without one: it fails with a
+link that opens Cloudflare's token form with every permission pre-filled.
+Give the person that link and ask them to put the token in the environment.
 
 ### Steps
 

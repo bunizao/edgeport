@@ -3,6 +3,21 @@
 // that is most likely missing, so an agent can tell the person exactly what
 // to change.
 
+/** Opens the dashboard's token form with every permission setup needs. */
+export const TOKEN_URL =
+  'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' +
+  encodeURIComponent(
+    JSON.stringify([
+      { key: 'workers_scripts', type: 'edit' },
+      { key: 'workers_routes', type: 'edit' },
+      { key: 'dns', type: 'edit' },
+      { key: 'zone', type: 'read' },
+      { key: 'access', type: 'edit' },
+      { key: 'access_acct', type: 'read' },
+    ]),
+  ) +
+  '&accountId=%2A&zoneId=all&name=edgeport';
+
 export class CloudflareError extends Error {
   constructor(
     message: string,

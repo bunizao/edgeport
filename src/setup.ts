@@ -4,7 +4,7 @@
 // command reads on its next run.
 
 import { readFile } from 'node:fs/promises';
-import { Cloudflare, CloudflareError, isPermissionError } from './cloudflare';
+import { Cloudflare, CloudflareError, isPermissionError, TOKEN_URL } from './cloudflare';
 import { ensureGitIgnored, readEnvFile, writeEnvFile } from './env-file';
 import { AGENT_PATH, EDGEPORT_VERSION } from './protocol';
 
@@ -102,7 +102,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
       step,
       status: 'failed',
       detail: error instanceof Error ? error.message : String(error),
-      fix: fix ?? (isPermissionError(error) && permission ? `give the API token the "${permission}" permission` : undefined),
+      fix: fix ?? (isPermissionError(error) && permission ? `give the API token the "${permission}" permission, or create one with everything: ${TOKEN_URL}` : undefined),
     });
     return result;
   };
@@ -286,7 +286,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     } catch (error) {
       const fix =
         error instanceof CloudflareError && isPermissionError(error)
-          ? `give the API token "${error.permission}" on ${zone.name}, or add it in the dashboard: Workers & Pages > ${options.name} > Settings > Domains & Routes`
+          ? `give the API token "${error.permission}" on ${zone.name}, or create one with everything: ${TOKEN_URL}`
           : undefined;
       return failed(options.route || wildcard ? 'route' : 'custom domain', error, fix);
     }

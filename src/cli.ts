@@ -6,6 +6,7 @@ import { loadEdgeportEnv } from './env-file';
 import { EDGEPORT_VERSION } from './protocol';
 import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
+import { TOKEN_URL } from './cloudflare';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
 over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
@@ -28,7 +29,8 @@ setup options:
   --env-file <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
   --rotate-secret        generate a new secret even if the env file has one
   --dry-run              show what would change, change nothing
-  needs CLOUDFLARE_API_TOKEN, and CLOUDFLARE_ACCOUNT_ID when the token sees several accounts
+  needs CLOUDFLARE_API_TOKEN (edgeport setup without it prints a link that creates one),
+  and CLOUDFLARE_ACCOUNT_ID when the token sees several accounts
 
 run options:
   --edge <url>           edgeport hostname (env EDGEPORT_EDGE)
@@ -89,7 +91,7 @@ loadEdgeportEnv();
 await prepareSockets();
 
 if (command === 'setup') {
-  const token = process.env.CLOUDFLARE_API_TOKEN ?? fail('CLOUDFLARE_API_TOKEN is not set');
+  const token = process.env.CLOUDFLARE_API_TOKEN || fail(`CLOUDFLARE_API_TOKEN is not set. Create one with the right permissions: ${TOKEN_URL}`);
   const firstLoad = values['first-load'] === undefined ? undefined : values['first-load'] !== 'off';
   const result = await setup({
     token,
