@@ -23,6 +23,7 @@ import {
   type SocketClose,
   type SocketOpen,
 } from './protocol';
+import { collectInfo } from './repo-info';
 import { openSocket, type SocketLike } from './socket';
 
 export interface AgentOptions {
@@ -34,8 +35,14 @@ export interface AgentOptions {
   origin: string;
   /** Host header to send to the origin. Defaults to the edge's public host. */
   hostHeader?: string;
+  /** Name shown in the preview panel and tab title; defaults to the hostname's first label. */
+  label?: string;
+  /** Report git and GitHub status for the preview panel (default true). */
+  info?: boolean;
   log?: (line: string) => void;
 }
+
+const INFO_INTERVAL_MS = 30_000;
 
 const PING_INTERVAL_MS = 20_000;
 const HIGH_WATER = 4 * 1024 * 1024;
@@ -45,6 +52,7 @@ export class Agent {
   private stopped = false;
   private attempt = 0;
   private pingTimer?: ReturnType<typeof setInterval>;
+  private infoTimer?: ReturnType<typeof setInterval>;
   private requests = new Map<number, http.ClientRequest>();
   private responses = new Map<number, http.IncomingMessage>();
   private sockets = new Map<number, SocketLike>();
@@ -66,6 +74,7 @@ export class Agent {
   stop(): void {
     this.stopped = true;
     clearInterval(this.pingTimer);
+    clearInterval(this.infoTimer);
     this.socket?.close(1000, 'agent stopping');
     this.resetStreams();
   }
@@ -91,6 +100,11 @@ export class Agent {
       this.log(`edgeport: ${this.edge.origin} -> ${this.origin.origin}`);
       clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => socket.send(PING_TEXT), PING_INTERVAL_MS);
+      clearInterval(this.infoTimer);
+      if (this.options.info !== false) {
+        void this.reportInfo();
+        this.infoTimer = setInterval(() => void this.reportInfo(), INFO_INTERVAL_MS);
+      }
     };
     socket.onmessage = (data) => {
       if (typeof data === 'string') return; // keepalive replies
@@ -103,6 +117,7 @@ export class Agent {
     socket.onclose = (code, reason) => {
       if (this.socket !== socket) return;
       clearInterval(this.pingTimer);
+      clearInterval(this.infoTimer);
       this.resetStreams();
       if (this.stopped) return;
       this.log(`edgeport: disconnected (${code}${reason ? ` ${reason}` : ''})`);
@@ -129,6 +144,11 @@ export class Agent {
     this.requests.clear();
     this.responses.clear();
     this.sockets.clear();
+  }
+
+  private async reportInfo(): Promise<void> {
+    const info = await collectInfo(this.options.label ?? this.edge.hostname.split('.')[0]);
+    this.send(encode(Frame.Info, 0, info));
   }
 
   private send(frame: Uint8Array): void {

@@ -77,6 +77,15 @@ const bad = new WebSocket(`${EDGE.replace('http', 'ws')}/_edgeport/connect`);
 const badResult = await new Promise<string>((resolve) => { bad.onopen = () => resolve('open'); bad.onerror = () => resolve('rejected'); bad.onclose = () => resolve('rejected'); setTimeout(() => resolve('timeout'), 3000); });
 check('agent endpoint rejects missing secret', badResult === 'rejected', badResult);
 
+const page = await (await fetch(`${EDGE}/page`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'document', 'accept-encoding': 'identity' } })).text();
+check('panel injected into HTML', page.includes('data-edgeport-panel') && page.includes('<title>Page</title>'), page.slice(0, 200));
+const said = await fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' }, body: JSON.stringify({ say: 'hello panel' }) });
+await Bun.sleep(300);
+const panelInfo = (await (await fetch(`${EDGE}/_edgeport/info`)).json()) as { agentConnected: boolean; messages: { text: string }[]; info: { label?: string } };
+check('panel info: agent, messages, label', said.ok && panelInfo.agentConnected && panelInfo.messages.at(-1)?.text === 'hello panel' && Boolean(panelInfo.info.label), panelInfo);
+const unsaid = await fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', body: JSON.stringify({ say: 'x' }) });
+check('say needs the secret', unsaid.status === 401, unsaid.status);
+
 agent.stop();
 await Bun.sleep(500);
 const offline = await fetch(`${EDGE}/hello`);

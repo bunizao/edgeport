@@ -10,6 +10,7 @@ export function startOrigin(port = 0) {
         if (server.upgrade(req, { headers: protocol ? { 'sec-websocket-protocol': protocol } : undefined })) return;
         return new Response('upgrade failed', { status: 400 });
       }
+      if (url.pathname === '/page') return new Response('<!doctype html><html><head><meta charset="utf-8"><title>Page</title></head><body>hi</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (url.pathname === '/hello') {
         return Response.json({ host: req.headers.get('host'), cfRay: req.headers.get('cf-ray'), xfh: req.headers.get('x-forwarded-host'), query: url.search });
       }

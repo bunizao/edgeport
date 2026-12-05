@@ -50,8 +50,8 @@ Run these in the project's folder.
      environment's secret settings. Do not print the secret yourself.
 
    If several branches or sessions need previews at the same time, ask once
-   for a wildcard: `setup --host "*-preview.example.com"`. After that every
-   agent serves `<git branch>-preview.example.com` by itself (taken names get
+   for a wildcard: `setup --host "*-dev.example.com"`. After that every
+   agent serves `<branch>-dev.example.com` by itself (taken names get
    `-2`, `-3`); with `--json` the first line is `{"event":"edge","url":...}`.
    One hostname serves one agent at a time, so never share a concrete host
    between running sessions.
@@ -73,6 +73,10 @@ Run these in the project's folder.
    is connected. Then `curl -s -o /dev/null -w '%{http_code}' <EDGEPORT_EDGE>`
    should return what the dev server returns locally (with Access on, a
    redirect to `*.cloudflareaccess.com`).
+
+   While you work, post short status lines to the preview panel so the
+   person sees them next to the page: `npx @bunizao/edgeport say "Rebuilt the
+   header; checking mobile next"`.
 
 4. **Verify hot reload** if the person cares about it: load the page in a
    headless browser, change a CSS file, and confirm the style updates without

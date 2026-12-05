@@ -44,12 +44,13 @@ CLOUDFLARE_API_TOKEN is in the environment.
 edgeport setup --host <host>   deploy and configure (add --dry-run to preview)
 edgeport doctor                check every link, print a fix for the broken one
 edgeport <port|url>            run the agent next to your dev server
+edgeport say "<message>"       show a message in the preview panel
 ```
 
 | Option | |
 | --- | --- |
 | `--access you@x.com,@x.com` | private: Cloudflare Access sign-in for these emails or domains (`--no-access` to undo) |
-| `--host "*-preview.example.com"` | wildcard: every agent serves `<git branch>-preview.example.com` on its own, so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Two levels deep (`*.preview.example.com`) needs an [Advanced Certificate Manager](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/) certificate |
+| `--host "*-dev.example.com"` | wildcard: every agent serves `<branch>-dev.example.com` on its own (last segment of the git branch), so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Keep the `*` in a name one level below your domain, which the free certificate covers |
 | `--host-header localhost:4321` | for dev servers that reject other hosts (Vite `allowedHosts`) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
 
@@ -74,6 +75,12 @@ Your dev server sees the public `Host` (or `--host-header`), plus
 - **Access:** with `--access`, the Worker also verifies the Access JWT itself,
   so the `workers.dev` URL stays closed too. The identity arrives as
   `X-Edgeport-Access-Email` and `X-Edgeport-Access-Sub`.
+- **Preview panel:** a small pill in the corner of every previewed page shows
+  the branch, last commit, pull request and CI checks (the agent reads them
+  with `git` and `gh`), plus messages sent with `edgeport say`. The tab title
+  gets a `[branch]` prefix and the favicon a coloured dot, so several previews
+  are easy to tell apart. `setup --panel off` disables it. Without `--access`,
+  anyone with the URL can see this, like the page itself.
 - **First loads:** the edge learns each page's modules and adds
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. `setup --first-load off` disables it.

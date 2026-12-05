@@ -24,6 +24,8 @@ export interface SetupOptions {
   /** Turn Access verification off on the Worker. */
   noAccess?: boolean;
   firstLoad?: boolean;
+  /** Preview panel, tab title prefix and favicon badge (default on). */
+  panel?: boolean;
   envFile: string;
   rotateSecret?: boolean;
   dryRun?: boolean;
@@ -200,6 +202,8 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
   }
   if (options.firstLoad === false) plain.set('EDGEPORT_FIRST_LOAD', 'off');
   if (options.firstLoad === true) plain.delete('EDGEPORT_FIRST_LOAD');
+  if (options.panel === false) plain.set('EDGEPORT_PANEL', 'off');
+  if (options.panel === true) plain.delete('EDGEPORT_PANEL');
   if (!accessVars) result.access = Boolean(plain.get('EDGEPORT_ACCESS_TEAM_DOMAIN') && plain.get('EDGEPORT_ACCESS_AUD'));
 
   const metadata: Record<string, unknown> = {

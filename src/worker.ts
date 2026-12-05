@@ -9,6 +9,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   AGENT_PATH,
+  INFO_PATH,
+  type AgentInfo,
   EDGEPORT_VERSION,
   EDGE_HEADER,
   Frame,
@@ -27,6 +29,7 @@ import {
   type SocketClose,
 } from './protocol';
 import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
+import { panelScript } from './panel';
 import { AccessVerifier, accessConfig, forbidden } from './access';
 
 export interface Env {
@@ -35,6 +38,7 @@ export interface Env {
   EDGEPORT_SECRET: string;
   /** Set to "off" to leave HTML untouched (no learned preloads, no loading hint). */
   EDGEPORT_FIRST_LOAD?: string;
+  EDGEPORT_PANEL?: string;
   /** Cloudflare Access team domain, e.g. "myteam.cloudflareaccess.com". */
   EDGEPORT_ACCESS_TEAM_DOMAIN?: string;
   /** Access application Audience (AUD) tag(s), comma-separated. */
@@ -90,6 +94,11 @@ interface PendingSocket {
   fail: (error: Error) => void;
 }
 
+interface Message {
+  text: string;
+  at: string;
+}
+
 interface ClientAttachment {
   id: number;
 }
@@ -98,6 +107,7 @@ export class Relay extends DurableObject<Env> {
   private requests = new Map<number, PendingRequest>();
   private opening = new Map<number, PendingSocket>();
   private learner: PreloadLearner;
+  private info?: AgentInfo;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -111,9 +121,11 @@ export class Relay extends DurableObject<Env> {
     const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
     if (url.pathname === AGENT_PATH) {
+      if (request.method === 'POST') return this.say(request);
       if (!upgrade) return this.status(request);
       return this.acceptAgent(request);
     }
+    if (url.pathname === INFO_PATH) return this.panelInfo(url);
 
     const agent = this.agent();
     if (!agent) return offline();
@@ -141,9 +153,39 @@ export class Relay extends DurableObject<Env> {
         agentConnected: Boolean(this.agent()),
         access: Boolean(this.env.EDGEPORT_ACCESS_TEAM_DOMAIN && this.env.EDGEPORT_ACCESS_AUD),
         firstLoad: this.env.EDGEPORT_FIRST_LOAD !== 'off',
+        panel: this.env.EDGEPORT_PANEL !== 'off',
       },
       { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
     );
+  }
+
+  // ---- preview panel -----------------------------------------------------
+
+  /** POST on the agent path with the secret: `{ "say": "..." }` adds a message to the panel. */
+  private async say(request: Request): Promise<Response> {
+    const secret = this.env.EDGEPORT_SECRET;
+    const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    if (!secret || !(await sameSecret(presented, secret))) {
+      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+    }
+    const body = (await request.json().catch(() => ({}))) as { say?: unknown };
+    const text = typeof body.say === 'string' ? body.say.trim().slice(0, 500) : '';
+    if (!text) return Response.json({ ok: false, error: 'expected {"say": "text"}' }, { status: 400 });
+    const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-20);
+    await this.ctx.storage.put('messages', messages);
+    return Response.json({ ok: true }, { headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+  }
+
+  private async panelInfo(url: URL): Promise<Response> {
+    const [info, messages] = await Promise.all([this.ctx.storage.get<AgentInfo>('info'), this.ctx.storage.get<Message[]>('messages')]);
+    return Response.json(
+      { label: this.label(url, info), agentConnected: Boolean(this.agent()), info: info ?? {}, messages: messages ?? [] },
+      { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
+    );
+  }
+
+  private label(url: URL, info?: AgentInfo): string {
+    return info?.label || url.hostname.split('.')[0]!;
   }
 
   private async acceptAgent(request: Request): Promise<Response> {
@@ -221,6 +263,12 @@ export class Relay extends DurableObject<Env> {
   private onAgentFrame(data: ArrayBuffer): void {
     const { type, id, payload } = decode(data);
     switch (type) {
+      case Frame.Info: {
+        const info = JSON.parse(new TextDecoder().decode(payload)) as AgentInfo;
+        this.info = info;
+        void this.ctx.storage.put('info', info);
+        return;
+      }
       case Frame.ResponseHead: {
         const pending = this.requests.get(id);
         if (!pending || pending.headSent) return;
@@ -341,8 +389,13 @@ export class Relay extends DurableObject<Env> {
     const bodyless = request.method === 'HEAD' || response.status === 204 || response.status === 304;
     if (bodyless) void readable.cancel().catch(() => {});
     let body: ReadableStream<Uint8Array> | null = bodyless ? null : readable;
-    if (body && firstLoad && isHtmlNavigation(request, headers)) {
-      body = enhanceHtml(body, await this.learner.preloadsFor(url));
+    const panel = this.env.EDGEPORT_PANEL !== 'off';
+    if (body && (firstLoad || panel) && isHtmlNavigation(request, headers)) {
+      const info = this.info ?? (await this.ctx.storage.get<AgentInfo>('info'));
+      body = enhanceHtml(body, firstLoad ? await this.learner.preloadsFor(url) : [], {
+        hint: firstLoad,
+        extra: panel ? panelScript(this.label(url, info)) : '',
+      });
       headers.delete('content-length');
     }
     if (setCookie) headers.append('set-cookie', setCookie);

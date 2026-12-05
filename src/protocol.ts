@@ -38,8 +38,23 @@ export const Frame = {
   // edge -> agent, stream 0: JSON list of paths worth fetching once from the
   // origin right away, so its transform cache is warm before a browser asks
   Warm: 13,
+  // agent -> edge, stream 0: JSON AgentInfo for the preview panel
+  Info: 14,
 } as const;
 export type Frame = (typeof Frame)[keyof typeof Frame];
+
+/** What the agent reports about its checkout, shown in the preview panel. */
+export interface AgentInfo {
+  label?: string;
+  repo?: string;
+  branch?: string;
+  commit?: { sha: string; subject: string; at?: string; dirty?: boolean };
+  pr?: { number: number; title: string; url: string; state: string; draft?: boolean };
+  checks?: { name: string; status: string; conclusion?: string | null; url?: string }[];
+}
+
+/** Path on the edge that serves the panel's JSON. */
+export const INFO_PATH = '/_edgeport/info';
 
 export type HeaderList = [string, string][];
 

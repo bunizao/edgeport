@@ -145,9 +145,9 @@ export function isHtmlNavigation(request: Request, headers: Headers): boolean {
   );
 }
 
-export function enhanceHtml(body: ReadableStream<Uint8Array>, preloads: string[]): ReadableStream<Uint8Array> {
+export function enhanceHtml(body: ReadableStream<Uint8Array>, preloads: string[], options: { hint?: boolean; extra?: string } = { hint: true }): ReadableStream<Uint8Array> {
   const links = preloads.map((href) => `<link rel="modulepreload" href="${escapeAttr(href)}">`).join('');
-  const html = links + LOADING_HINT;
+  const html = links + (options.hint ? LOADING_HINT : '') + (options.extra ?? '');
   let inserted = false;
   // Right after <meta charset>, which must stay within the first 1024 bytes;
   // otherwise at the end of <head>.

@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { AGENT_PATH } from './protocol';
 
 export interface ResolveOptions {
-  /** Name to put in place of `*`. Defaults to the git branch, then the machine name. */
+  /** Name to put in place of `*`. Defaults to the git branch's last segment, then the machine name. */
   label?: string;
   secret?: string;
   /** Pick another name when an agent already serves this one (default true). */
@@ -32,7 +32,8 @@ export function defaultLabel(cwd?: string): string {
     const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
       .toString()
       .trim();
-    if (branch && branch !== 'HEAD') return branch;
+    // The last segment reads best in a hostname: feat/login -> login.
+    if (branch && branch !== 'HEAD') return branch.split('/').pop() || branch;
   } catch {
     // not a git checkout
   }

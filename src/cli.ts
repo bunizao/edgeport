@@ -3,11 +3,11 @@ import { parseArgs } from 'node:util';
 import { Agent } from './agent';
 import { doctor } from './doctor';
 import { loadEdgeportEnv } from './env-file';
-import { EDGEPORT_VERSION } from './protocol';
+import { AGENT_PATH, EDGEPORT_VERSION } from './protocol';
 import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 import { TOKEN_URL } from './cloudflare';
-import { isWildcardEdge, resolveEdge } from './name';
+import { defaultLabel, isWildcardEdge, resolveEdge } from './name';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
 over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
@@ -16,6 +16,7 @@ Usage:
   edgeport setup [--host <hostname>] [options]   deploy and configure everything (idempotent)
   edgeport doctor [--origin <port|url>]          check every link and say how to fix it
   edgeport [run] <port|url> [options]            run the agent next to your dev server
+  edgeport say "<message>"                       show a message in the preview panel
 
 setup options:
   --host <hostname>      hostname to serve, e.g. app-preview.example.com; run once per
@@ -27,6 +28,7 @@ setup options:
   --access <who,...>     protect it with Cloudflare Access: emails or @domains
   --no-access            turn Access verification off
   --first-load <on|off>  learned preloads and loading hint (default on)
+  --panel <on|off>       preview panel, tab title prefix and favicon badge (default on)
   --name <worker>        Worker name (default edgeport)
   --env-path <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
   --rotate-secret        generate a new secret even if the env file has one
@@ -40,6 +42,7 @@ run options:
   --label <name>         name for a wildcard edge (default: git branch); taken names
                          get -2, -3, ...
   --host-header <host>   Host header for the dev server, e.g. localhost:4321
+  --no-info              don't report git and GitHub status to the panel
 
 common:
   --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
@@ -50,7 +53,7 @@ The secret is never printed.
 `;
 
 const argv = process.argv.slice(2);
-const command = argv[0] === 'setup' || argv[0] === 'doctor' || argv[0] === 'run' ? argv.shift()! : 'run';
+const command = ['setup', 'doctor', 'run', 'say'].includes(argv[0] ?? '') ? argv.shift()! : 'run';
 
 const { values, positionals } = parseArgs({
   args: argv,
@@ -63,6 +66,8 @@ const { values, positionals } = parseArgs({
     access: { type: 'string' },
     'no-access': { type: 'boolean' },
     'first-load': { type: 'string' },
+    panel: { type: 'string' },
+    'no-info': { type: 'boolean' },
     name: { type: 'string' },
     'env-path': { type: 'string' },
     label: { type: 'string' },
@@ -108,6 +113,7 @@ if (command === 'setup') {
     access: values.access?.split(',').map((s) => s.trim()).filter(Boolean),
     noAccess: values['no-access'],
     firstLoad,
+    panel: values.panel === undefined ? undefined : values.panel !== 'off',
     envFile,
     rotateSecret: values['rotate-secret'],
     dryRun: values['dry-run'],
@@ -142,6 +148,22 @@ if (command === 'doctor') {
   process.exit(result.ok ? 0 : 1);
 }
 
+if (command === 'say') {
+  const text = positionals.join(' ').trim() || fail('nothing to say: edgeport say "<message>"');
+  const template = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+  const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set');
+  const target = await resolveEdge(template, { label: values.label, avoidTaken: false });
+  const response = await fetch(new URL(AGENT_PATH, target), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ say: text }),
+  }).catch((error: Error) => fail(`${target}: ${error.message}`));
+  const ok = response.ok;
+  if (json) process.stdout.write(`${JSON.stringify({ ok, edge: target })}\n`);
+  else if (!ok) process.stderr.write(`edgeport: ${target} answered ${response.status}\n`);
+  process.exit(ok ? 0 : 1);
+}
+
 const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server');
 const origin = toOrigin(rawOrigin);
 const edgeTemplate = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
@@ -154,6 +176,8 @@ const agent = new Agent({
   secret,
   origin,
   hostHeader: values['host-header'],
+  label: values.label ?? defaultLabel(),
+  info: !values['no-info'],
   log: json
     ? (line) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
     : undefined,
