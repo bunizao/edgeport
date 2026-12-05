@@ -105,6 +105,17 @@ details[open] .chev{transform:rotate(90deg)}
 .act:hover{background:var(--hover)}.act:active{transform:scale(.97)}
 .act svg{width:13px;height:13px;color:var(--sub)}
 .empty{color:var(--sub);font-size:12.5px}
+.msg.me{flex-wrap:wrap}.msg.me b{flex-basis:100%;font:500 10.5px/1 var(--mono);color:var(--sub);margin-bottom:2px}
+.msg.me p{padding:6px 9px;border-radius:10px 10px 4px 10px;background:var(--hover);box-shadow:inset 0 0 0 1px var(--line)}
+.cmp{display:flex;align-items:flex-end;gap:6px;margin:0 14px 10px;padding:5px 5px 5px 11px;border-radius:12px;box-shadow:0 0 0 1px var(--ring);transition:box-shadow 150ms var(--ease)}
+.cmp:focus-within{box-shadow:0 0 0 1px hsl(var(--fg)/.4)}
+.cmp textarea{flex:1;min-width:0;resize:none;border:0;outline:0;background:none;color:inherit;font:13px/1.45 var(--sans);padding:4px 0;max-height:96px}
+.cmp textarea::placeholder{color:var(--sub)}
+.send{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;background:hsl(var(--fg));color:var(--bg);flex:none;transition:opacity 150ms var(--ease),transform 150ms var(--ease)}
+.send:active{transform:scale(.92)}.send svg{width:14px;height:14px}
+.cmp.busy .send{opacity:.4}
+.err{margin:-4px 14px 10px;color:var(--bad)}.err[hidden]{display:none}
+.hint{margin:0 14px 10px;font-size:11.5px}.hint code{font:inherit;color:hsl(var(--fg))}
 .badge{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:hsl(var(--fg));color:var(--bg);font:600 10px/16px var(--mono);text-align:center}
 .badge[hidden]{display:none}
 .toast{position:absolute;right:0;bottom:42px;width:max-content;max-width:min(300px,calc(100vw - 24px));padding:9px 12px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);font-size:12.5px;line-height:1.4;cursor:pointer;
@@ -152,6 +163,7 @@ var I={
   link:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.8 2.8 0 014 4l-1 1M9 11.5l-1 1a2.8 2.8 0 01-4-4l1-1"/></svg>',
   ext:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5"/></svg>',
   reload:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 11-1.5-3.6M13 3v3h-3"/></svg>',
+  up:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M4 7l4-4 4 4"/></svg>',
   check:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 };
 
@@ -161,6 +173,7 @@ var root=host.attachShadow({mode:'open'});
 root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button></div>';
 var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
 try{seen=localStorage.getItem('edgeport-seen')||''}catch(e){}
+var draft='',sending=false;
 root.querySelector('.lb').textContent=cfg.label;
 
 // Follow the page's theme: a .dark class (common in Tailwind sites), else the system.
@@ -204,16 +217,27 @@ function render(){
     h+='</div></details></div>'}
 
   var msgs=(s.messages||[]).slice().reverse();
-  if(msgs.length){
-    h+='<div class="sec"><div class="k">From the agent</div>'+msgHtml(msgs[0]);
-    if(msgs.length>1){h+='<details data-k="msgs"'+(keep.msgs?' open':'')+' style="margin-top:6px"><summary>'+I.chev+'<span class="sum m">'+(msgs.length-1)+' earlier</span></summary><div class="list">';msgs.slice(1,10).forEach(function(m){h+=msgHtml(m)});h+='</div></details>'}
+  var thread=(s.messages||[]).map(function(m){return{text:m.text,at:m.at,me:false}}).concat((s.sent||[]).map(function(m){return{text:m.text,at:m.at,me:true,read:m.read}})).sort(function(a,b){return a.at<b.at?1:-1});
+  if(thread.length||s.canWrite){
+    h+='<div class="sec"><div class="k">Agent</div>';
+    if(thread.length){h+=msgHtml(thread[0]);
+      if(thread.length>1){h+='<details data-k="msgs"'+(keep.msgs?' open':'')+' style="margin-top:6px"><summary>'+I.chev+'<span class="sum m">'+(thread.length-1)+' earlier</span></summary><div class="list">';thread.slice(1,15).forEach(function(m){h+=msgHtml(m)});h+='</div></details>'}}
+    else h+='<div class="empty">Nothing yet. Messages you send here reach the agent the next time it checks its inbox.</div>';
     h+='</div>'}
 
   if(!i.branch&&!msgs.length)h+='<div class="sec empty">'+(online?'Waiting for the agent to report…':'No agent is connected. Start it next to your dev server.')+'</div>';
 
-  h+='</div><div class="acts">'+(i.pr?'<a class="act" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener">'+I.ext+'PR</a>':'')+'<button class="act" type="button" data-a="copy">'+I.link+'<span>Copy link</span></button><button class="act" type="button" data-a="reload">'+I.reload+'Reload</button></div>';
+  h+='</div>';
+  if(s.canWrite)h+='<form class="cmp"><textarea rows="1" maxlength="2000" placeholder="Message the agent" aria-label="Message the agent"></textarea><button class="send" type="submit" aria-label="Send">'+I.up+'</button></form><div class="err m" hidden></div>';
+  else if(s.info)h+='<div class="hint m">Run <code>edgeport pair</code> next to the agent to message it from this browser.</div>';
+  h+='<div class="acts">'+(i.pr?'<a class="act" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener">'+I.ext+'PR</a>':'')+'<button class="act" type="button" data-a="copy">'+I.link+'<span>Copy link</span></button><button class="act" type="button" data-a="reload">'+I.reload+'Reload</button></div>';
   var body=card.querySelector('.body'),top=body?body.scrollTop:0,ae=root.activeElement,fk=ae&&ae.closest&&ae.closest('[data-k],[data-a]'),fsel=fk?(fk.hasAttribute('data-a')?'[data-a="'+fk.getAttribute('data-a')+'"]':'[data-k="'+fk.getAttribute('data-k')+'"] summary'):null;
+  // Don't swap the DOM under someone typing (IME composition would break).
+  if(root.activeElement&&root.activeElement.tagName==='TEXTAREA'&&draft)return;
+  var hadFocus=root.activeElement&&root.activeElement.tagName==='TEXTAREA',sel=hadFocus?[root.activeElement.selectionStart,root.activeElement.selectionEnd]:null;
   card.innerHTML=h;
+  wireComposer();
+  if(hadFocus){var nt=card.querySelector('textarea');if(nt){nt.focus();nt.setSelectionRange(sel[0],sel[1])}}
   body=card.querySelector('.body');if(body)body.scrollTop=top;
   if(fsel){var nf=card.querySelector(fsel);nf&&nf.focus()}
   unread(msgs);
@@ -229,7 +253,19 @@ function unread(msgs){
   if(n&&latest&&latest.at!==toast.getAttribute('data-at')){toast.setAttribute('data-at',latest.at);toast.querySelector('p').textContent=latest.text;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.hidden=true},6000)}
 }
 toast.onclick=function(){toast.hidden=true;toggle(true)};
-function msgHtml(m){return'<div class="msg"><p>'+esc(m.text)+'</p><time>'+ago(m.at)+'</time></div>'}
+function msgHtml(m){return'<div class="msg'+(m.me?' me':'')+'">'+(m.me?'<b>You</b>':'')+'<p>'+esc(m.text)+'</p><time>'+(m.me&&!m.read?'sent · ':m.me?'read · ':'')+ago(m.at)+'</time></div>'}
+function wireComposer(){
+  var f=card.querySelector('.cmp');if(!f)return;var ta=f.querySelector('textarea'),err=card.querySelector('.err');
+  function fit(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,96)+'px'}
+  ta.addEventListener('input',function(){draft=ta.value;fit()});
+  ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();f.requestSubmit()}});
+  f.addEventListener('submit',function(e){e.preventDefault();var text=ta.value.trim();if(!text||sending)return;sending=true;f.classList.add('busy');
+    fetch(cfg.info,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-edgeport-panel':'1'},body:JSON.stringify({text:text})})
+      .then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||('error '+r.status));draft='';ta.value='';fit();err.hidden=true;poll()})})
+      .catch(function(x){err.textContent=x.message;err.hidden=false})
+      .then(function(){sending=false;f.classList.remove('busy')})});
+  ta.value=draft;fit();
+}
 
 function toggle(v){open=v;card.hidden=!v;if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
 pill.onclick=function(){toggle(!open)};

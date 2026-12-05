@@ -17,6 +17,8 @@ Usage:
   edgeport doctor [--origin <port|url>]          check every link and say how to fix it
   edgeport [run] <port|url> [options]            run the agent next to your dev server
   edgeport say "<message>"                       show a message in the preview panel
+  edgeport pair                                  one-time link that lets your browser message the agent
+  edgeport inbox [--wait <seconds>]              read (and mark read) messages sent from the panel
 
 setup options:
   --host <hostname>      hostname to serve, e.g. app-preview.example.com; run once per
@@ -43,6 +45,7 @@ run options:
                          get -2, -3, ...
   --host-header <host>   Host header for the dev server, e.g. localhost:4321
   --no-info              don't report git and GitHub status to the panel
+  --no-pair              don't print a pairing link on start
 
 common:
   --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
@@ -53,7 +56,7 @@ The secret is never printed.
 `;
 
 const argv = process.argv.slice(2);
-const command = ['setup', 'doctor', 'run', 'say'].includes(argv[0] ?? '') ? argv.shift()! : 'run';
+const command = ['setup', 'doctor', 'run', 'say', 'pair', 'inbox'].includes(argv[0] ?? '') ? argv.shift()! : 'run';
 
 const { values, positionals } = parseArgs({
   args: argv,
@@ -68,6 +71,8 @@ const { values, positionals } = parseArgs({
     'first-load': { type: 'string' },
     panel: { type: 'string' },
     'no-info': { type: 'boolean' },
+    wait: { type: 'string' },
+    'no-pair': { type: 'boolean' },
     name: { type: 'string' },
     'env-path': { type: 'string' },
     label: { type: 'string' },
@@ -148,19 +153,25 @@ if (command === 'doctor') {
   process.exit(result.ok ? 0 : 1);
 }
 
-if (command === 'say') {
-  const text = positionals.join(' ').trim() || fail('nothing to say: edgeport say "<message>"');
+if (command === 'say' || command === 'pair' || command === 'inbox') {
   const template = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
   const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set');
-  const target = await resolveEdge(template, { label: values.label, avoidTaken: false });
+  const target = await resolveEdge(template, { label: values.label ?? (isWildcardEdge(template) ? defaultLabel() : undefined), avoidTaken: false });
+  let payload: object;
+  if (command === 'say') payload = { say: positionals.join(' ').trim() || fail('nothing to say: edgeport say "<message>"') };
+  else if (command === 'pair') payload = { pair: true };
+  else payload = { inbox: { wait: Number(values.wait ?? 0) } };
   const response = await fetch(new URL(AGENT_PATH, target), {
     method: 'POST',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ say: text }),
+    body: JSON.stringify(payload),
   }).catch((error: Error) => fail(`${target}: ${error.message}`));
-  const ok = response.ok;
-  if (json) process.stdout.write(`${JSON.stringify({ ok, edge: target })}\n`);
-  else if (!ok) process.stderr.write(`edgeport: ${target} answered ${response.status}\n`);
+  const result = (await response.json().catch(() => ({}))) as { ok?: boolean; url?: string; messages?: { text: string; at: string; from: string }[]; error?: string };
+  const ok = response.ok && result.ok !== false;
+  if (json) process.stdout.write(`${JSON.stringify({ ...result, ok, edge: target })}\n`);
+  else if (!ok) process.stderr.write(`edgeport: ${target} answered ${response.status}${result.error ? `: ${result.error}` : ''}\n`);
+  else if (command === 'pair') process.stdout.write(`Open this once, within 10 minutes, in the browser you want to message the agent from:\n${result.url}\n`);
+  else if (command === 'inbox') for (const m of result.messages ?? []) process.stdout.write(`[${m.at}] ${m.from}: ${m.text}\n`);
   process.exit(ok ? 0 : 1);
 }
 
@@ -178,6 +189,7 @@ const agent = new Agent({
   hostHeader: values['host-header'],
   label: values.label ?? defaultLabel(),
   info: !values['no-info'],
+  pair: !values['no-pair'],
   log: json
     ? (line) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
     : undefined,

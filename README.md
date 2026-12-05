@@ -45,6 +45,8 @@ edgeport setup --host <host>   deploy and configure (add --dry-run to preview)
 edgeport doctor                check every link, print a fix for the broken one
 edgeport <port|url>            run the agent next to your dev server
 edgeport say "<message>"       show a message in the preview panel
+edgeport inbox [--wait 20]     read messages sent from the panel
+edgeport pair                  new one-time link to message the agent from a browser
 ```
 
 | Option | |

@@ -30,6 +30,7 @@ import {
 } from './protocol';
 import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
+import { PAIR_CODE_TTL_MS, PAIR_PATH, accessIdentity, isPaired, pairCookie, randomCode, sameOriginWrite } from './pairing';
 import { AccessVerifier, accessConfig, forbidden } from './access';
 
 export interface Env {
@@ -99,6 +100,13 @@ interface Message {
   at: string;
 }
 
+interface InboxMessage {
+  text: string;
+  at: string;
+  from: string;
+  read: boolean;
+}
+
 interface ClientAttachment {
   id: number;
 }
@@ -108,6 +116,7 @@ export class Relay extends DurableObject<Env> {
   private opening = new Map<number, PendingSocket>();
   private learner: PreloadLearner;
   private info?: AgentInfo;
+  private recentWrites: number[] = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -121,11 +130,12 @@ export class Relay extends DurableObject<Env> {
     const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
     if (url.pathname === AGENT_PATH) {
-      if (request.method === 'POST') return this.say(request);
+      if (request.method === 'POST') return this.agentPost(request, url);
       if (!upgrade) return this.status(request);
       return this.acceptAgent(request);
     }
-    if (url.pathname === INFO_PATH) return this.panelInfo(url);
+    if (url.pathname === INFO_PATH) return request.method === 'POST' ? this.postFromPanel(request, url) : this.panelInfo(request, url);
+    if (url.pathname === PAIR_PATH) return this.redeemPair(url);
 
     const agent = this.agent();
     if (!agent) return offline();
@@ -161,25 +171,110 @@ export class Relay extends DurableObject<Env> {
 
   // ---- preview panel -----------------------------------------------------
 
-  /** POST on the agent path with the secret: `{ "say": "..." }` adds a message to the panel. */
-  private async say(request: Request): Promise<Response> {
+  /**
+   * POST on the agent path with the secret, from the agent's machine:
+   * `{ "say": "..." }` posts to the panel, `{ "pair": true }` mints a one-time
+   * pairing link, `{ "inbox": { "wait": 20 } }` returns unread panel messages.
+   */
+  private async agentPost(request: Request, url: URL): Promise<Response> {
     const secret = this.env.EDGEPORT_SECRET;
     const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
     if (!secret || !(await sameSecret(presented, secret))) {
-      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers });
     }
-    const body = (await request.json().catch(() => ({}))) as { say?: unknown };
-    const text = typeof body.say === 'string' ? body.say.trim().slice(0, 500) : '';
-    if (!text) return Response.json({ ok: false, error: 'expected {"say": "text"}' }, { status: 400 });
-    const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-20);
-    await this.ctx.storage.put('messages', messages);
-    return Response.json({ ok: true }, { headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+    const body = (await request.json().catch(() => ({}))) as { say?: unknown; pair?: unknown; inbox?: { wait?: unknown } };
+
+    if (typeof body.say === 'string') {
+      const text = body.say.trim().slice(0, 2000);
+      if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
+      const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-30);
+      await this.ctx.storage.put('messages', messages);
+      return Response.json({ ok: true }, { headers });
+    }
+
+    if (body.pair) {
+      const code = randomCode();
+      await this.ctx.storage.put(`pair:${code}`, Date.now() + PAIR_CODE_TTL_MS);
+      return Response.json({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}`, expiresInSeconds: PAIR_CODE_TTL_MS / 1000 }, { headers });
+    }
+
+    if (body.inbox) {
+      const wait = Math.min(25, Math.max(0, Number(body.inbox.wait) || 0));
+      const deadline = Date.now() + wait * 1000;
+      for (;;) {
+        const inbox = (await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? [];
+        const unread = inbox.filter((m) => !m.read);
+        if (unread.length || Date.now() >= deadline) {
+          if (unread.length) await this.ctx.storage.put('inbox', inbox.map((m) => ({ ...m, read: true })));
+          return Response.json({ ok: true, messages: unread.map(({ text, at, from }) => ({ text, at, from })) }, { headers });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    return Response.json({ ok: false, error: 'expected say, pair or inbox' }, { status: 400, headers });
   }
 
-  private async panelInfo(url: URL): Promise<Response> {
-    const [info, messages] = await Promise.all([this.ctx.storage.get<AgentInfo>('info'), this.ctx.storage.get<Message[]>('messages')]);
+  /** Opening a pairing link: one use, ten minutes, then this browser may message the agent. */
+  private async redeemPair(url: URL): Promise<Response> {
+    const code = url.searchParams.get('code') ?? '';
+    const key = `pair:${code}`;
+    const expires = code ? await this.ctx.storage.get<number>(key) : undefined;
+    if (code) await this.ctx.storage.delete(key);
+    const secret = this.env.EDGEPORT_SECRET;
+    if (!expires || expires < Date.now() || !secret) {
+      return new Response('This pairing link has expired or was already used. Run edgeport pair again.\n', {
+        status: 410,
+        headers: { 'content-type': 'text/plain; charset=utf-8', [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' },
+      });
+    }
+    return new Response(null, {
+      status: 303,
+      headers: { location: '/', 'set-cookie': await pairCookie(secret, url.hostname), [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+    });
+  }
+
+  private async canWrite(request: Request, url: URL): Promise<string | undefined> {
+    const identity = accessIdentity(request);
+    if (identity) return identity;
+    return (await isPaired(request, this.env.EDGEPORT_SECRET, url.hostname)) ? 'paired browser' : undefined;
+  }
+
+  /** The panel's composer: owner only, same origin, rate limited. */
+  private async postFromPanel(request: Request, url: URL): Promise<Response> {
+    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
+    if (!sameOriginWrite(request, url)) return Response.json({ ok: false, error: 'cross-origin' }, { status: 403, headers });
+    const from = await this.canWrite(request, url);
+    if (!from) return Response.json({ ok: false, error: 'pair this browser first: run edgeport pair' }, { status: 403, headers });
+    const now = Date.now();
+    this.recentWrites = this.recentWrites.filter((t) => now - t < 60_000);
+    if (this.recentWrites.length >= 20) return Response.json({ ok: false, error: 'slow down' }, { status: 429, headers });
+    this.recentWrites.push(now);
+    const body = (await request.json().catch(() => ({}))) as { text?: unknown };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+    if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
+    const inbox = ((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []).concat({ text, at: new Date(now).toISOString(), from, read: false }).slice(-50);
+    await this.ctx.storage.put('inbox', inbox);
+    return Response.json({ ok: true }, { headers });
+  }
+
+  private async panelInfo(request: Request, url: URL): Promise<Response> {
+    const [info, messages, inbox, writer] = await Promise.all([
+      this.ctx.storage.get<AgentInfo>('info'),
+      this.ctx.storage.get<Message[]>('messages'),
+      this.ctx.storage.get<InboxMessage[]>('inbox'),
+      this.canWrite(request, url),
+    ]);
     return Response.json(
-      { label: this.label(url, info), agentConnected: Boolean(this.agent()), info: info ?? {}, messages: messages ?? [] },
+      {
+        label: this.label(url, info),
+        agentConnected: Boolean(this.agent()),
+        info: info ?? {},
+        messages: messages ?? [],
+        // What the owner sent is shown back only to the owner.
+        sent: writer ? (inbox ?? []).map(({ text, at, read }) => ({ text, at, read })) : [],
+        canWrite: Boolean(writer),
+      },
       { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
     );
   }

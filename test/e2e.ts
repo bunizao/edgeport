@@ -86,6 +86,24 @@ check('panel info: agent, messages, label', said.ok && panelInfo.agentConnected 
 const unsaid = await fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', body: JSON.stringify({ say: 'x' }) });
 check('say needs the secret', unsaid.status === 401, unsaid.status);
 
+const agentPost = (body: object) => fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json() as Promise<{ url?: string; messages?: { text: string }[] }>);
+const panelPost = (headers: Record<string, string>) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ text: 'make the header blue' }) });
+check('panel write refused without pairing', (await panelPost({ origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
+const { url: pairUrl } = await agentPost({ pair: true });
+const redeemed = await fetch(pairUrl!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' });
+const cookie = (redeemed.headers.get('set-cookie') ?? '').split(';')[0]!;
+check('pairing link sets an HttpOnly SameSite=Strict cookie', redeemed.status === 303 && /HttpOnly/.test(redeemed.headers.get('set-cookie') ?? '') && /SameSite=Strict/.test(redeemed.headers.get('set-cookie') ?? ''), redeemed.headers.get('set-cookie'));
+check('pairing link works once', (await fetch(pairUrl!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' })).status === 410);
+check('cross-origin write refused even when paired', (await panelPost({ cookie, origin: 'https://evil.example', 'x-edgeport-panel': '1' })).status === 403);
+check('forged cookie refused', (await panelPost({ cookie: cookie.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')), origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
+check('paired browser can message the agent', (await panelPost({ cookie, origin: EDGE, 'x-edgeport-panel': '1' })).ok);
+const shown = (await (await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } })).json()) as { canWrite: boolean; sent: unknown[] };
+const hidden = (await (await fetch(`${EDGE}/_edgeport/info`)).json()) as { canWrite: boolean; sent: unknown[] };
+check('sent messages shown only to the paired browser', shown.canWrite && shown.sent.length === 1 && !hidden.canWrite && hidden.sent.length === 0, { shown, hidden });
+const inbox1 = await agentPost({ inbox: {} });
+const inbox2 = await agentPost({ inbox: {} });
+check('agent reads the inbox once', inbox1.messages?.[0]?.text === 'make the header blue' && inbox2.messages?.length === 0, { inbox1, inbox2 });
+
 agent.stop();
 await Bun.sleep(500);
 const offline = await fetch(`${EDGE}/hello`);

@@ -39,6 +39,8 @@ export interface AgentOptions {
   label?: string;
   /** Report git and GitHub status for the preview panel (default true). */
   info?: boolean;
+  /** Print a one-time pairing link on the first connection (default true). */
+  pair?: boolean;
   log?: (line: string) => void;
 }
 
@@ -53,6 +55,7 @@ export class Agent {
   private attempt = 0;
   private pingTimer?: ReturnType<typeof setInterval>;
   private infoTimer?: ReturnType<typeof setInterval>;
+  private paired = false;
   private requests = new Map<number, http.ClientRequest>();
   private responses = new Map<number, http.IncomingMessage>();
   private sockets = new Map<number, SocketLike>();
@@ -98,6 +101,10 @@ export class Agent {
     socket.onopen = () => {
       this.attempt = 0;
       this.log(`edgeport: ${this.edge.origin} -> ${this.origin.origin}`);
+      if (this.options.pair !== false && !this.paired) {
+        this.paired = true;
+        void this.printPairLink();
+      }
       clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => socket.send(PING_TEXT), PING_INTERVAL_MS);
       clearInterval(this.infoTimer);
@@ -144,6 +151,20 @@ export class Agent {
     this.requests.clear();
     this.responses.clear();
     this.sockets.clear();
+  }
+
+  private async printPairLink(): Promise<void> {
+    try {
+      const response = await fetch(new URL(AGENT_PATH, this.edge), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${this.options.secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ pair: true }),
+      });
+      const { url } = (await response.json()) as { url?: string };
+      if (url) this.log(`edgeport: to message the agent from the preview panel, open this once (10 min): ${url}`);
+    } catch {
+      // older edge, or offline: the panel simply stays read-only
+    }
   }
 
   private async reportInfo(): Promise<void> {

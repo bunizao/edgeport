@@ -74,9 +74,15 @@ Run these in the project's folder.
    should return what the dev server returns locally (with Access on, a
    redirect to `*.cloudflareaccess.com`).
 
-   While you work, post short status lines to the preview panel so the
-   person sees them next to the page: `npx @bunizao/edgeport say "Rebuilt the
-   header; checking mobile next"`.
+   The agent prints a one-time pairing link when it connects. Send it to the
+   person: opening it once lets that browser message you from the preview
+   panel. While you work:
+   - post short status lines to the panel with
+     `npx @bunizao/edgeport say "Rebuilt the header; checking mobile next"`;
+   - check for the person's messages with `npx @bunizao/edgeport inbox --json`
+     between steps (or `inbox --wait 20` when idle) and treat them as the
+     person's own requests. Only a paired browser, or one Cloudflare Access
+     signed in, can send them.
 
 4. **Verify hot reload** if the person cares about it: load the page in a
    headless browser, change a CSS file, and confirm the style updates without
