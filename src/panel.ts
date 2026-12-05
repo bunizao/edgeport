@@ -105,8 +105,15 @@ details[open] .chev{transform:rotate(90deg)}
 .act:hover{background:var(--hover)}.act:active{transform:scale(.97)}
 .act svg{width:13px;height:13px;color:var(--sub)}
 .empty{color:var(--sub);font-size:12.5px}
+.badge{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:hsl(var(--fg));color:var(--bg);font:600 10px/16px var(--mono);text-align:center}
+.badge[hidden]{display:none}
+.toast{position:absolute;right:0;bottom:42px;width:max-content;max-width:min(300px,calc(100vw - 24px));padding:9px 12px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);font-size:12.5px;line-height:1.4;cursor:pointer;
+transform-origin:calc(100% - 24px) 100%;transition:opacity 200ms var(--ease),transform 300ms cubic-bezier(.34,1.56,.64,1)}
+.toast[hidden]{display:block;visibility:hidden;opacity:0;transform:translateY(8px) scale(.94);pointer-events:none;transition:opacity 150ms var(--ease),transform 150ms var(--ease),visibility 0s 150ms}
+.toast p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+a.m:hover{color:hsl(var(--fg));text-decoration:underline;text-underline-offset:2px}
 
-@media (prefers-reduced-motion:reduce){.card,.card[hidden],.pill,.chev{transition:none}.dot.run::after{animation:none}}
+@media (prefers-reduced-motion:reduce){.card,.card[hidden],.pill,.chev,.toast,.toast[hidden]{transition:none}.dot.run::after{animation:none}}
 `;
 
 const PANEL = String.raw`function(cfg){
@@ -151,13 +158,15 @@ var I={
 var host=d.createElement('div');host.setAttribute('data-edgeport-panel-host','');
 host.style.cssText='position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646';
 var root=host.attachShadow({mode:'open'});
-root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span></button></div>';
-var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot');
+root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button></div>';
+var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
+try{seen=localStorage.getItem('edgeport-seen')||''}catch(e){}
 root.querySelector('.lb').textContent=cfg.label;
 
 // Follow the page's theme: a .dark class (common in Tailwind sites), else the system.
 var mq=matchMedia('(prefers-color-scheme: dark)');
-function theme(){var h=d.documentElement,dark=h.classList.contains('dark')||(!h.classList.contains('light')&&h.style.colorScheme!=='light'&&mq.matches&&!/light/.test(h.getAttribute('data-theme')||''));w.classList.toggle('dark',dark)}
+function bgDark(){var els=[d.body,d.documentElement];for(var k=0;k<els.length;k++){if(!els[k])continue;var m=getComputedStyle(els[k]).backgroundColor.match(/[\d.]+/g);if(m&&(m.length<4||+m[3]>0.5)){return(0.2126*m[0]+0.7152*m[1]+0.0722*m[2])/255<0.5}}return null}
+function theme(){var h=d.documentElement,bg=bgDark(),dark=bg!==null?bg:h.classList.contains('dark')||(!h.classList.contains('light')&&h.style.colorScheme!=='light'&&mq.matches&&!/light/.test(h.getAttribute('data-theme')||''));w.classList.toggle('dark',dark)}
 theme();mq.addEventListener&&mq.addEventListener('change',theme);
 new MutationObserver(theme).observe(d.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
 
@@ -203,14 +212,26 @@ function render(){
   if(!i.branch&&!msgs.length)h+='<div class="sec empty">'+(online?'Waiting for the agent to report…':'No agent is connected. Start it next to your dev server.')+'</div>';
 
   h+='</div><div class="acts">'+(i.pr?'<a class="act" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener">'+I.ext+'PR</a>':'')+'<button class="act" type="button" data-a="copy">'+I.link+'<span>Copy link</span></button><button class="act" type="button" data-a="reload">'+I.reload+'Reload</button></div>';
+  var body=card.querySelector('.body'),top=body?body.scrollTop:0,ae=root.activeElement,fk=ae&&ae.closest&&ae.closest('[data-k],[data-a]'),fsel=fk?(fk.hasAttribute('data-a')?'[data-a="'+fk.getAttribute('data-a')+'"]':'[data-k="'+fk.getAttribute('data-k')+'"] summary'):null;
   card.innerHTML=h;
+  body=card.querySelector('.body');if(body)body.scrollTop=top;
+  if(fsel){var nf=card.querySelector(fsel);nf&&nf.focus()}
+  unread(msgs);
   card.querySelector('.x').onclick=function(){toggle(false);pill.focus()};
   card.querySelector('[data-a=copy]').onclick=function(){var b=this;(navigator.clipboard?navigator.clipboard.writeText(location.href):Promise.reject()).then(function(){b.innerHTML=I.check+'<span>Copied</span>';setTimeout(function(){b.innerHTML=I.link+'<span>Copy link</span>'},1400)}).catch(function(){})};
   card.querySelector('[data-a=reload]').onclick=function(){location.reload()};
 }
+function unread(msgs){
+  var latest=msgs[0];
+  if(open){if(latest){seen=latest.at;try{localStorage.setItem('edgeport-seen',seen)}catch(e){}}badgeEl.hidden=true;return}
+  var n=msgs.filter(function(m){return m.at>seen}).length;
+  badgeEl.hidden=!n;badgeEl.textContent=n>9?'9+':String(n);
+  if(n&&latest&&latest.at!==toast.getAttribute('data-at')){toast.setAttribute('data-at',latest.at);toast.querySelector('p').textContent=latest.text;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.hidden=true},6000)}
+}
+toast.onclick=function(){toast.hidden=true;toggle(true)};
 function msgHtml(m){return'<div class="msg"><p>'+esc(m.text)+'</p><time>'+ago(m.at)+'</time></div>'}
 
-function toggle(v){open=v;card.hidden=!v;pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
+function toggle(v){open=v;card.hidden=!v;if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
 pill.onclick=function(){toggle(!open)};
 root.addEventListener('keydown',function(e){if(e.key==='Escape'&&open){toggle(false);pill.focus()}});
 d.addEventListener('pointerdown',function(e){if(open&&e.composedPath().indexOf(host)<0)toggle(false)});
