@@ -29,9 +29,15 @@ let nodeProxyDispatcher: unknown;
 /** Must be awaited once before openSocket on Node. A no-op on Bun. */
 export async function prepareSockets(): Promise<void> {
   if (isBun || nodeWebSocket) return;
-  const undici = (await import('undici')) as unknown as { WebSocket: NodeWebSocketCtor; EnvHttpProxyAgent: new () => unknown };
+  const undici = (await import('undici')) as unknown as {
+    WebSocket: NodeWebSocketCtor;
+    EnvHttpProxyAgent: new () => unknown;
+    setGlobalDispatcher: (dispatcher: unknown) => void;
+  };
   nodeWebSocket = undici.WebSocket;
   nodeProxyDispatcher = new undici.EnvHttpProxyAgent();
+  // Node's fetch ignores HTTPS_PROXY by default; setup and doctor need it.
+  if (process.env.HTTPS_PROXY ?? process.env.https_proxy) undici.setGlobalDispatcher(nodeProxyDispatcher);
 }
 
 export function proxyFor(url: string): string | undefined {

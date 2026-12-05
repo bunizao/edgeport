@@ -1,112 +1,115 @@
 # AGENTS.md
 
 Instructions for AI coding agents. Part 1 sets edgeport up so a person can
-open a project's dev server from any browser. Part 2 is for working on this
+open a project's dev server from any browser, end to end, without the
+person touching the Cloudflare dashboard. Part 2 is for working on this
 repository.
 
 ## Part 1: set up edgeport for a project
 
+Everything is three non-interactive commands. Each takes `--json` (one JSON
+document on stdout) and exits `0` when everything is fine, `1` when a step or
+check failed, `2` on a usage error. Read the `fix` field of a failed step or
+check: it says exactly what to do next.
+
 ### What you need from the person
 
-Ask once, up front, for whatever is missing. Never print or commit a secret.
+Ask once, up front, for whatever is missing.
 
-| Item | Example | Used for |
+| Item | Example | Notes |
 | --- | --- | --- |
-| Cloudflare account with a zone | `example.com` | where the Worker and hostname live |
-| Preview hostname | `app-preview.example.com` | the URL they will open |
-| A way to deploy the Worker | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` in the environment, or the person runs `wrangler deploy` | one-time deploy |
-| `EDGEPORT_SECRET` | 32 random bytes, base64 | shared by the Worker and the agent |
-| Dev server port | `4321` (Astro), `5173` (Vite), `3000` (Next.js) | what the agent exposes |
+| `CLOUDFLARE_API_TOKEN` in the environment | | permissions below; never ask them to paste it in chat |
+| `CLOUDFLARE_ACCOUNT_ID` | | only if the token sees several accounts |
+| Preview hostname | `app-preview.example.com` | on a zone in that account; one per project |
+| Dev server port | `4321` (Astro), `5173` (Vite), `3000` (Next.js) | |
+| Private or public? | `you@example.com,@company.com` | optional: who may open it |
 
-The API token needs **Workers Scripts: Edit** on the account and **Workers
-Routes: Edit** on the zone. Without the second, deploy works but routes do not:
-ask the person to add the route in the dashboard (Workers & Pages > edgeport >
-Settings > Domains & Routes).
+Token permissions: **Workers Scripts: Edit** (account), **Zone: Read**,
+**Workers Routes: Edit** and **DNS: Edit** (zone). With `--access` also
+**Access: Apps and Policies: Edit** and **Access: Organizations, Identity
+Providers, and Groups: Read** (account).
 
-### Checklist
+### Steps
 
-Do the steps in order and run each check before moving on.
+Run these in the project's folder.
 
-1. **Is a Worker already deployed?** If the person already runs edgeport for
-   another project, reuse it: skip to step 4 and only add a hostname.
-   - Check: `curl -s -o /dev/null -w '%{http_code}' https://<existing-host>/`
-     returns `502` (edge up, no agent) or `200` (an agent is connected).
-
-2. **Deploy the Worker.**
+1. **Set up (idempotent; safe to rerun).**
    ```sh
-   git clone https://github.com/bunizao/edgeport && cd edgeport
-   bun install            # or npm install
-   bunx wrangler deploy   # or npx wrangler deploy
+   npx @bunizao/edgeport setup --host <host> --json
+   # private: add --access you@example.com,@company.com
+   # preview first: add --dry-run
    ```
-   - Check: the output lists `env.EDGEPORT (Relay) Durable Object` and a
-     `workers.dev` URL. `curl` on that URL returns `502` with the
-     "No agent is connected" page.
+   It deploys or updates the shared `edgeport` Worker, keeps or creates the
+   secret, attaches the hostname, and writes `EDGEPORT_EDGE` and
+   `EDGEPORT_SECRET` to `.env.local` (git-ignored). If another project
+   already uses edgeport on this account, the same command just adds this
+   hostname to the same Worker.
+   - `ok: false`: the last entry of `steps` has `detail` and `fix`. A missing
+     token permission is named there: ask the person to add it, then rerun.
+   - In a cloud environment where `.env.local` does not persist, ask the
+     person to copy `EDGEPORT_EDGE` and `EDGEPORT_SECRET` from it into the
+     environment's secret settings. Do not print the secret yourself.
 
-3. **Set the secret.** Generate it where the person can store it (their
-   password manager or the environment's secret settings). Do not echo it.
+2. **Start the dev server, then the agent** (keep both running).
    ```sh
-   openssl rand -base64 32 | bunx wrangler secret put EDGEPORT_SECRET
-   ```
-   If you cannot hand the value to the person safely, have them generate it
-   and set it themselves in the dashboard (Settings > Variables and Secrets).
-   - Check: `bunx wrangler secret list` shows `EDGEPORT_SECRET`.
-
-4. **Route the hostname to the Worker.** Either a route
-   (`<host>/*`, or a wildcard such as `*-preview.example.com/*`, with
-   `zone_name`) in a local copy of `wrangler.jsonc` and deploy again, or a
-   custom domain. The hostname needs a proxied DNS record; a route on an
-   existing proxied record (for example an old tunnel CNAME) takes precedence
-   over it, and removing the route restores the old behaviour.
-   - Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/` returns
-     `502` and the body says "No agent is connected".
-
-5. **Make the secret available where the agent runs**, as the environment
-   variable `EDGEPORT_SECRET`: the cloud environment's secret settings, or a
-   git-ignored `.env.local` locally. Never commit it.
-
-6. **Start the dev server, then the agent.**
-   ```sh
-   npx @bunizao/edgeport <port> --edge https://<host>
+   npx @bunizao/edgeport <port>
    ```
    Add `--host-header localhost:<port>` when the dev server rejects unknown
    hosts (Vite's `server.allowedHosts`, Astro, webpack-dev-server). If the
-   project already has a script for this, use it.
-   - Check: the agent prints `edgeport: https://<host> -> http://127.0.0.1:<port>`.
-   - Check: `curl -s -o /dev/null -w '%{http_code}' https://<host>/` now
-     returns what the dev server returns locally (usually `200`).
+   project already has a script for this, use it. With `--json` it logs one
+   JSON event per line.
 
-7. **Verify hot reload** if the person cares about it: load the page in a
+3. **Check.**
+   ```sh
+   npx @bunizao/edgeport doctor --origin <port> --json
+   ```
+   Every check should be `ok: true` and the `agent` check should say an agent
+   is connected. Then `curl -s -o /dev/null -w '%{http_code}' <EDGEPORT_EDGE>`
+   should return what the dev server returns locally (with Access on, a
+   redirect to `*.cloudflareaccess.com`).
+
+4. **Verify hot reload** if the person cares about it: load the page in a
    headless browser, change a CSS file, and confirm the style updates without
    a full reload. Revert the change.
 
-8. **Tell the person** the URL, how to start it again (the command or script
-   from step 6), and where the secret lives.
+5. **Tell the person** the URL, how to start it again (step 2), that the
+   secret is in `.env.local`, and whether the preview is public.
+
+After upgrading edgeport, rerun step 1: `doctor` reports a Worker version
+mismatch until you do.
 
 ### Troubleshooting
 
+`doctor` covers most of this. For the rest:
+
 | Symptom | Cause and fix |
 | --- | --- |
-| Agent logs `disconnected (1006)` right away, `curl` on the agent path returns `401` | Secret mismatch between the Worker and `EDGEPORT_SECRET` |
-| `curl https://<host>/` hangs or returns Cloudflare 52x | Route missing or DNS record not proxied |
-| Page loads but HMR keeps reconnecting | Dev server rejects the Host header: add `--host-header localhost:<port>` |
-| `Invalid Host header` or 403 from the dev server | Same as above |
+| `setup` fails at `custom domain` with "already has a DNS record" | Rerun with `--route` |
+| Page loads but HMR keeps reconnecting, or `Invalid Host header` | Add `--host-header localhost:<port>` |
 | Agent cannot connect behind a proxy | Check `HTTPS_PROXY` is set and the edge host is not in `NO_PROXY` |
-| First load is slow | Expected once per page: later loads use learned preloads. Keep `EDGEPORT_FIRST_LOAD` unset |
-| `Cloudflare Access` login page instead of the app for the agent | Add an Access bypass policy for the path `/_edgeport/connect` |
+| First load is slow | Expected once per page: later loads use learned preloads |
+| Browser gets the edgeport "Sign-in required" 403 | The Access application's AUD tag does not match: rerun `setup --access ...` |
 
 ### Rules
 
 - Never print, log or commit `EDGEPORT_SECRET` or a Cloudflare token.
-- Do not change a hostname that already serves something else without the
-  person's go-ahead: say what will stop working.
-- The preview is public unless the person puts Cloudflare Access in front of it.
-  Say so when you hand over the URL.
+  `setup` and `doctor` never print the secret; keep it that way in your own output.
+- Do not point a hostname that already serves something else at edgeport
+  without the person's go-ahead: say what will stop working. `setup --dry-run`
+  shows what would change.
+- The preview is public unless the person asks for `--access`. Say so when
+  you hand over the URL.
 
 ## Part 2: working on this repository
 
 - Bun is the package manager. Node >= 22 runs the published CLI.
 - `src/worker.ts` (Worker + Durable Object) and `src/agent.ts` (agent) share
   `src/protocol.ts`. A wire change must bump `PROTOCOL_VERSION`.
+- `src/access.ts` verifies Cloudflare Access JWTs; `test/access.test.ts` covers it.
+- `src/setup.ts` (Cloudflare API, through `src/cloudflare.ts`) and
+  `src/doctor.ts` back the `setup` and `doctor` commands;
+  `test/setup.test.ts` runs them against a fake Cloudflare API. Both must
+  stay non-interactive, never print the secret, and give a `fix` for every failure.
 - `src/first-load.ts` holds learned preloads, origin warming and the loading hint.
 - Before a PR: `bun run check`, `bun run test`, `bun run test:e2e` (starts
   `wrangler dev` and a test origin), `bun run build`.
