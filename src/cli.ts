@@ -136,7 +136,9 @@ if (command === 'setup') {
   process.exit(result.ok ? 0 : 1);
 }
 
-const config = readEdgeConfig({ edge: values.edge, envFile: values['env-path'] });
+// Bun can merge a project's dotenv into process.env before this script runs.
+const envEdgeTrusted = typeof Bun === 'undefined' || process.execArgv.includes('--no-env-file');
+const config = readEdgeConfig({ edge: values.edge, envFile: values['env-path'], envEdgeTrusted });
 
 if (command === 'doctor') {
   const result = await doctor({

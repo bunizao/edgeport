@@ -255,6 +255,16 @@ test('an inherited secret is never paired with a dotenv destination', () => {
   });
 });
 
+test('Bun dotenv autoload cannot supply an address for another secret', () => {
+  const edge = 'https://dotenv.example.invalid';
+  writeFileSync(envFile, 'EDGEPORT_EDGE=https://dotenv.example.invalid\nEDGEPORT_SECRET=dotenv-test-value\n');
+  const env = { EDGEPORT_EDGE: edge, EDGEPORT_SECRET: 'process-test-value' };
+  expect(readEdgeConfig({ envFile, env, envEdgeTrusted: false })).toEqual({ secret: 'process-test-value', edge: undefined });
+  expect(readEdgeConfig({ envFile, env: { ...env, EDGEPORT_SECRET: 'dotenv-test-value' }, envEdgeTrusted: false })).toEqual({
+    edge, secret: 'dotenv-test-value',
+  });
+});
+
 test('edge URLs require TLS outside loopback', async () => {
   await expect(resolveEdge('http://preview.example.invalid')).rejects.toThrow('must use HTTPS');
   await expect(resolveEdge('https://user:pass@preview.example.invalid')).rejects.toThrow('must not contain credentials');

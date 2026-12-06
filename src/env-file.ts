@@ -93,18 +93,25 @@ export function readEdgeConfig(options: {
   edge?: string;
   envFile?: string;
   env?: NodeJS.ProcessEnv;
+  envEdgeTrusted?: boolean;
 }): { edge?: string; secret?: string } {
   const env = options.env ?? process.env;
-  const edge = options.edge ?? env.EDGEPORT_EDGE;
-  if (env.EDGEPORT_SECRET !== undefined) return { edge, secret: env.EDGEPORT_SECRET };
-
+  const edge = options.edge ?? (options.envEdgeTrusted === false ? undefined : env.EDGEPORT_EDGE);
+  const secret = env.EDGEPORT_SECRET;
+  if (secret !== undefined && (edge || options.envEdgeTrusted !== false)) return { edge, secret };
   const files = options.envFile ? [options.envFile] : ['.env.local', '.env'];
   for (const file of files) {
     const values = readEnvFile(file);
+    if (secret !== undefined) {
+      if (values.EDGEPORT_SECRET === secret && values.EDGEPORT_EDGE === env.EDGEPORT_EDGE && values.EDGEPORT_EDGE) {
+        return { edge: values.EDGEPORT_EDGE, secret };
+      }
+      continue;
+    }
     if (edge && !values.EDGEPORT_SECRET) continue;
     if (values.EDGEPORT_EDGE || values.EDGEPORT_SECRET) {
       return { edge: edge ?? values.EDGEPORT_EDGE, secret: values.EDGEPORT_SECRET };
     }
   }
-  return { edge };
+  return { edge, secret };
 }
