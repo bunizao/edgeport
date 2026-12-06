@@ -11,6 +11,7 @@ import { type PanelContext, cleanContext, cleanText, safeNext } from './worker-t
 import { qrSvg } from './qr';
 import {
   AGENT_PATH,
+  AGENT_SESSION_HEADER,
   INFO_PATH,
   QR_PATH,
   type AgentInfo,
@@ -23,6 +24,7 @@ import {
   PROTOCOL_VERSION,
   decode,
   encode,
+  isOriginPath,
   json,
   sendableCloseCode,
   text,
@@ -31,9 +33,9 @@ import {
   type SocketAccept,
   type SocketClose,
 } from './protocol';
-import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
+import { CLIENT_COOKIE, PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
-import { PAIR_CODE_TTL_MS, PAIR_COOKIE, PAIR_PATH, accessIdentity, isPaired, pairCookie, randomCode, sameOriginWrite } from './pairing';
+import { PAIR_CODE_TTL_MS, PAIR_COOKIE, PAIR_PATH, accessIdentity, pairedBrowser, pairCookie, randomCode, sameOriginWrite } from './pairing';
 import { ACCESS_ASSERTION, ACCESS_COOKIE, AccessVerifier, accessConfig, forbidden, type AccessSettings } from './access';
 
 export interface Env extends AccessSettings {
@@ -47,11 +49,14 @@ export interface Env extends AccessSettings {
 
 const ACCEPT_TIMEOUT_MS = 15_000;
 const RESPONSE_TIMEOUT_MS = 100_000;
+const MAX_PAIR_CODES = 8;
+const MAX_PANEL_INFO_BYTES = 32 * 1024;
+const PANEL_KEY = 'panel:state';
 
 /** Identity headers the edge sets after Access verification; never trusted from clients. */
 const IDENTITY_HEADERS = ['x-edgeport-access-email', 'x-edgeport-access-sub', 'x-edgeport-access-common-name'];
 const ACCESS_HEADERS = new Set([ACCESS_ASSERTION, 'cf-access-client-id', 'cf-access-client-secret']);
-const EDGE_COOKIES = new Set([PAIR_COOKIE.toLowerCase(), ACCESS_COOKIE.toLowerCase()]);
+const EDGE_COOKIES = new Set([PAIR_COOKIE.toLowerCase(), ACCESS_COOKIE.toLowerCase(), CLIENT_COOKIE]);
 
 const verifiers = new Map<string, AccessVerifier>();
 
@@ -109,8 +114,17 @@ interface InboxMessage {
   text: string;
   at: string;
   from: string;
+  browser: string;
   read: boolean;
   context?: PanelContext;
+}
+
+interface PanelState {
+  session: string;
+  info?: AgentInfo;
+  messages: Message[];
+  inbox: InboxMessage[];
+  pairs: { code: string; expires: number }[];
 }
 
 interface ClientAttachment {
@@ -121,7 +135,6 @@ export class Relay extends DurableObject<Env> {
   private requests = new Map<number, PendingRequest>();
   private opening = new Map<number, PendingSocket>();
   private learner: PreloadLearner;
-  private info?: AgentInfo;
   private recentWrites: number[] = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -140,9 +153,14 @@ export class Relay extends DurableObject<Env> {
       if (!upgrade) return this.status(request, url.hostname);
       return this.acceptAgent(request);
     }
-    if (url.pathname === INFO_PATH) return request.method === 'POST' ? this.postFromPanel(request, url) : this.panelInfo(request, url);
-    if (url.pathname === PAIR_PATH) return this.redeemPair(url);
-    if (url.pathname === QR_PATH) return this.qr(url);
+    if (url.pathname === INFO_PATH || url.pathname === PAIR_PATH || url.pathname === QR_PATH) {
+      if (this.env.EDGEPORT_PANEL === 'off') return panelError('preview panel is disabled', 404);
+      if (url.pathname === PAIR_PATH || url.pathname === QR_PATH) {
+        if (request.method !== 'GET') return panelError('method not allowed', 405);
+        return url.pathname === PAIR_PATH ? this.redeemPair(url) : this.qr(url);
+      }
+      return request.method === 'POST' ? this.postFromPanel(request, url) : this.panelInfo(request, url);
+    }
 
     const agent = this.agent();
     if (!agent) return offline();
@@ -178,48 +196,85 @@ export class Relay extends DurableObject<Env> {
 
   // ---- preview panel -----------------------------------------------------
 
-  /**
-   * POST on the agent path with the secret, from the agent's machine:
-   * `{ "say": "..." }` posts to the panel, `{ "pair": true }` mints a one-time
-   * pairing link, `{ "inbox": { "wait": 20 } }` returns unread panel messages.
-   */
+  private agentSession(agent = this.agent()): string | undefined {
+    const session: unknown = agent?.deserializeAttachment();
+    return typeof session === 'string' ? session : undefined;
+  }
+
+  private async panelState(session: string | undefined): Promise<PanelState | undefined> {
+    if (!session) return undefined;
+    const panel = await this.ctx.storage.get<PanelState>(PANEL_KEY);
+    return panel?.session === session && this.agentSession() === session ? panel : undefined;
+  }
+
+  private async updatePanel<T>(session: string, update: (panel: PanelState) => T): Promise<T | undefined> {
+    return this.ctx.storage.transaction(async (txn) => {
+      const panel = await txn.get<PanelState>(PANEL_KEY);
+      if (panel?.session !== session || session !== this.agentSession()) return undefined;
+      const result = update(panel);
+      if (result !== undefined) await txn.put(PANEL_KEY, panel);
+      return result;
+    });
+  }
+
+  /** The secret gives the local CLI access to the active agent's panel. */
   private async agentPost(request: Request, url: URL): Promise<Response> {
     const secret = this.env.EDGEPORT_SECRET;
     const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
-    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
-    if (!secret || !(await sameSecret(presented, secret))) {
-      return Response.json({ ok: false, error: 'secret mismatch' }, { status: 401, headers });
-    }
-    const body = (await request.json().catch(() => ({}))) as { say?: unknown; pair?: unknown; inbox?: { wait?: unknown } };
+    if (!secret || !(await sameSecret(presented, secret))) return panelError('secret mismatch', 401);
+    if (this.env.EDGEPORT_PANEL === 'off') return panelError('preview panel is disabled', 404);
+    const session = this.agentSession();
+    if (!session) return panelError('start the agent before using the preview panel', 409);
+    const body = (await request.json().catch(() => null)) as { say?: unknown; pair?: unknown; inbox?: { wait?: unknown } } | null;
+    if (!body) return panelError('invalid request body', 400);
 
     if (typeof body.say === 'string') {
       const text = cleanText(body.say);
-      if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
-      const messages = ((await this.ctx.storage.get<Message[]>('messages')) ?? []).concat({ text, at: new Date().toISOString() }).slice(-30);
-      await this.ctx.storage.put('messages', messages);
-      return Response.json({ ok: true }, { headers });
+      if (!text) return panelError('empty message', 400);
+      const at = new Date().toISOString();
+      const added = await this.updatePanel(session, (panel) => {
+        panel.messages = panel.messages.concat({ text, at }).slice(-30);
+        return true;
+      });
+      return added ? panelJson({ ok: true }) : panelError('agent session ended', 409);
     }
 
-    if (body.pair) {
+    if (body.pair === true) {
       const code = randomCode();
-      await this.ctx.storage.put(`pair:${code}`, Date.now() + PAIR_CODE_TTL_MS);
-      return Response.json({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}`, expiresInSeconds: PAIR_CODE_TTL_MS / 1000 }, { headers });
+      const now = Date.now();
+      const added = await this.updatePanel(session, (panel) => {
+        panel.pairs = panel.pairs.filter((pair) => pair.expires > now).slice(1 - MAX_PAIR_CODES);
+        panel.pairs.push({ code, expires: now + PAIR_CODE_TTL_MS });
+        return true;
+      });
+      return added
+        ? panelJson({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}`, expiresInSeconds: PAIR_CODE_TTL_MS / 1000 })
+        : panelError('agent session ended', 409);
     }
 
     if (body.inbox) {
       const wait = Math.min(25, Math.max(0, Number(body.inbox.wait) || 0));
       const deadline = Date.now() + wait * 1000;
       for (;;) {
-        const inbox = (await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? [];
-        const unread = inbox.filter((m) => !m.read);
-        if (unread.length || Date.now() >= deadline) {
-          if (unread.length) await this.ctx.storage.put('inbox', inbox.map((m) => ({ ...m, read: true })));
-          return Response.json({ ok: true, messages: unread.map(({ text, at, from, context }) => ({ text, at, from, ...(context ? { context } : {}) })) }, { headers });
+        const panel = await this.panelState(session);
+        if (!panel) return panelError('agent session ended', 409);
+        if (panel.inbox.some((message) => !message.read)) {
+          const messages = await this.updatePanel(session, (current) => {
+            const unread = [];
+            for (const message of current.inbox) {
+              if (message.read) continue;
+              message.read = true;
+              unread.push({ text: message.text, at: message.at, from: message.from, ...(message.context ? { context: message.context } : {}) });
+            }
+            return unread;
+          });
+          return messages ? panelJson({ ok: true, messages }) : panelError('agent session ended', 409);
         }
+        if (Date.now() >= deadline) return panelJson({ ok: true, messages: [] });
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
-    return Response.json({ ok: false, error: 'expected say, pair or inbox' }, { status: 400, headers });
+    return panelError('expected say, pair or inbox', 400);
   }
 
   /** A QR code for a URL on this preview, so a phone can open it. */
@@ -235,76 +290,74 @@ export class Relay extends DurableObject<Env> {
 
   /** Opening a pairing link: one use, ten minutes, then this browser may message the agent. */
   private async redeemPair(url: URL): Promise<Response> {
-    const code = url.searchParams.get('code') ?? '';
-    const key = `pair:${code}`;
-    const expires = code ? await this.ctx.storage.get<number>(key) : undefined;
-    if (code) await this.ctx.storage.delete(key);
+    const session = this.agentSession();
+    const code = url.searchParams.get('code');
     const secret = this.env.EDGEPORT_SECRET;
-    if (!expires || expires < Date.now() || !secret) {
-      return new Response('This pairing link has expired or was already used. Run edgeport pair again.\n', {
-        status: 410,
-        headers: { 'content-type': 'text/plain; charset=utf-8', [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' },
-      });
-    }
+    if (!session || !secret || !code || !/^[\w-]{24}$/.test(code)) return panelError('pairing link expired', 410);
+
+    const now = Date.now();
+    const redeemed = await this.updatePanel(session, (panel) => {
+      const index = panel.pairs.findIndex((pair) => pair.code === code && pair.expires > now);
+      if (index < 0) return undefined;
+      panel.pairs.splice(index, 1);
+      return true;
+    });
+    if (!redeemed) return panelError('pairing link expired or already used', 410);
     return new Response(null, {
       status: 303,
-      headers: { location: safeNext(url.searchParams.get('next')), 'set-cookie': await pairCookie(secret, url.hostname), [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+      headers: { location: safeNext(url.searchParams.get('next')), 'set-cookie': await pairCookie(secret, url.hostname, session), ...PANEL_HEADERS },
     });
   }
 
-  private async canWrite(request: Request, url: URL): Promise<string | undefined> {
-    const identity = accessIdentity(request);
-    if (identity) return identity;
-    return (await isPaired(request, this.env.EDGEPORT_SECRET, url.hostname)) ? 'paired browser' : undefined;
-  }
-
-  /** The panel's composer: owner only, same origin, rate limited. */
   private async postFromPanel(request: Request, url: URL): Promise<Response> {
-    const headers = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' };
-    if (!sameOriginWrite(request, url)) return Response.json({ ok: false, error: 'cross-origin' }, { status: 403, headers });
-    const from = await this.canWrite(request, url);
-    if (!from) return Response.json({ ok: false, error: 'pair this browser first: run edgeport pair' }, { status: 403, headers });
+    if (!sameOriginWrite(request, url)) return panelError('cross-origin', 403);
+    const session = this.agentSession();
+    if (!session) return panelError('start the agent before using the preview panel', 409);
+    const browser = await pairedBrowser(request, this.env.EDGEPORT_SECRET, url.hostname, session);
+    if (!browser) return panelError('pair this browser first: run edgeport pair', 403);
     const now = Date.now();
-    this.recentWrites = this.recentWrites.filter((t) => now - t < 60_000);
-    if (this.recentWrites.length >= 20) return Response.json({ ok: false, error: 'slow down' }, { status: 429, headers });
+    this.recentWrites = this.recentWrites.filter((time) => now - time < 60_000);
+    if (this.recentWrites.length >= 20) return panelError('slow down', 429);
     this.recentWrites.push(now);
-    const body = (await request.json().catch(() => ({}))) as { text?: unknown; context?: unknown; pair?: unknown; next?: unknown };
+    const body = (await request.json().catch(() => null)) as { text?: unknown; context?: unknown; pair?: unknown; next?: unknown } | null;
     // A paired browser may hand pairing to another device it owns (the QR code
     // for a phone): one use, ten minutes, like `edgeport pair`.
-    if (body.pair) {
+    if (body?.pair === true) {
       const code = randomCode();
-      await this.ctx.storage.put(`pair:${code}`, Date.now() + PAIR_CODE_TTL_MS);
+      const added = await this.updatePanel(session, (panel) => {
+        panel.pairs = panel.pairs.filter((pair) => pair.expires > now).slice(1 - MAX_PAIR_CODES);
+        panel.pairs.push({ code, expires: now + PAIR_CODE_TTL_MS });
+        return true;
+      });
       const next = safeNext(typeof body.next === 'string' ? body.next : null);
-      return Response.json({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}&next=${encodeURIComponent(next)}` }, { headers });
+      return added ? panelJson({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}&next=${encodeURIComponent(next)}` }) : panelError('agent session ended', 409);
     }
-    const text = typeof body.text === 'string' ? cleanText(body.text) : '';
-    if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
-    const context = cleanContext(body.context);
-    const message: InboxMessage = { text, at: new Date(now).toISOString(), from, read: false, ...(context ? { context } : {}) };
-    const inbox = ((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []).concat(message).slice(-50);
-    await this.ctx.storage.put('inbox', inbox);
-    return Response.json({ ok: true }, { headers });
+    const text = typeof body?.text === 'string' ? cleanText(body.text) : '';
+    if (!text) return panelError('empty message', 400);
+    const context = cleanContext(body?.context);
+    const from = cleanText(accessIdentity(request) ?? 'paired browser');
+    const at = new Date(now).toISOString();
+    const added = await this.updatePanel(session, (panel) => {
+      panel.inbox = panel.inbox.concat({ text, at, from, browser, read: false, ...(context ? { context } : {}) }).slice(-50);
+      return true;
+    });
+    return added ? panelJson({ ok: true }) : panelError('agent session ended', 409);
   }
 
   private async panelInfo(request: Request, url: URL): Promise<Response> {
-    const [info, messages, inbox, writer] = await Promise.all([
-      this.ctx.storage.get<AgentInfo>('info'),
-      this.ctx.storage.get<Message[]>('messages'),
-      this.ctx.storage.get<InboxMessage[]>('inbox'),
-      this.canWrite(request, url),
-    ]);
-    return Response.json(
-      {
-        label: this.label(url, info),
-        agentConnected: Boolean(this.agent()),
-        info: info ?? {},
-        messages: messages ?? [],
-        // What the owner sent is shown back only to the owner.
-        sent: writer ? (inbox ?? []).map(({ text, at, read, context }) => ({ text, at, read, element: context?.element?.selector, errors: context?.errors?.length })) : [],
-        canWrite: Boolean(writer),
-      },
-      { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
-    );
+    const session = this.agentSession();
+    const browser = session && await pairedBrowser(request, this.env.EDGEPORT_SECRET, url.hostname, session);
+    const panel = await this.panelState(session);
+    return panelJson({
+      label: this.label(url, panel?.info),
+      agentConnected: Boolean(this.agent()),
+      info: panel?.info ?? {},
+      messages: panel?.messages ?? [],
+      sent: browser
+        ? (panel?.inbox ?? []).filter((message) => message.browser === browser).map(({ text, at, read, context }) => ({ text, at, read, element: context?.element?.selector, errors: context?.errors?.length }))
+        : [],
+      canWrite: Boolean(panel && browser),
+    });
   }
 
   private label(url: URL, info?: AgentInfo): string {
@@ -317,20 +370,32 @@ export class Relay extends DurableObject<Env> {
     if (!secret || !(await sameSecret(presented, secret))) {
       return new Response('unauthorized\n', { status: 401, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
     }
-    const version = Number(request.headers.get('x-edgeport-version') ?? PROTOCOL_VERSION);
-    if (version !== PROTOCOL_VERSION) {
-      return new Response(`edgeport protocol ${version} is not supported (edge speaks ${PROTOCOL_VERSION})\n`, { status: 400 });
+    const version = Number(request.headers.get('x-edgeport-version') ?? 1);
+    const session = version === 1 ? crypto.randomUUID() : request.headers.get(AGENT_SESSION_HEADER);
+    if ((version !== 1 && version !== PROTOCOL_VERSION) || !session || !/^[a-f0-9-]{36}$/.test(session)) {
+      return new Response(`edgeport: update the CLI and Worker (edge speaks ${PROTOCOL_VERSION})\n`, { status: 400 });
     }
 
-    // A new agent replaces the old one; whatever it was carrying is lost.
-    for (const old of this.ctx.getWebSockets('agent')) old.close(1012, 'replaced by a newer agent');
-    this.dropAllStreams('agent replaced');
-
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1], ['agent']);
+    await this.ctx.blockConcurrencyWhile(async () => {
+      for (const old of this.ctx.getWebSockets('agent')) old.close(1012, 'replaced by a newer agent');
+      this.dropAllStreams('agent replaced');
+
+      if (this.env.EDGEPORT_PANEL !== 'off') {
+        const panel = await this.ctx.storage.get<PanelState>(PANEL_KEY);
+        if (panel?.session !== session) {
+          this.recentWrites = [];
+          await this.ctx.storage.put(PANEL_KEY, { session, messages: [], inbox: [], pairs: [] } satisfies PanelState);
+          await this.ctx.storage.delete(['info', 'messages', 'inbox']);
+        }
+      }
+      this.ctx.acceptWebSocket(pair[1], ['agent']);
+      pair[1].serializeAttachment(session);
+    });
     if (this.env.EDGEPORT_FIRST_LOAD !== 'off') {
+      this.ctx.waitUntil(this.learner.discardLegacyPageBatch().catch(() => {}));
       const warm = await this.learner.warmList();
-      if (warm.length) pair[1].send(encode(Frame.Warm, 0, warm));
+      if (warm.length && pair[1].readyState === WebSocket.READY_STATE_OPEN) pair[1].send(encode(Frame.Warm, 0, warm));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -342,8 +407,8 @@ export class Relay extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const tags = this.ctx.getTags(ws);
     if (tags.includes('agent')) {
-      if (typeof message === 'string') return; // only keepalives arrive as text
-      this.onAgentFrame(message);
+      if (typeof message === 'string' || ws !== this.agent()) return;
+      await this.onAgentFrame(ws, message);
       return;
     }
     const attachment = ws.deserializeAttachment() as ClientAttachment | null;
@@ -383,13 +448,18 @@ export class Relay extends DurableObject<Env> {
     }
   }
 
-  private onAgentFrame(data: ArrayBuffer): void {
+  private async onAgentFrame(ws: WebSocket, data: ArrayBuffer): Promise<void> {
     const { type, id, payload } = decode(data);
     switch (type) {
       case Frame.Info: {
-        const info = JSON.parse(new TextDecoder().decode(payload)) as AgentInfo;
-        this.info = info;
-        void this.ctx.storage.put('info', info);
+        if (this.env.EDGEPORT_PANEL === 'off' || payload.length > MAX_PANEL_INFO_BYTES) return;
+        const session = this.agentSession(ws);
+        if (!session) return;
+        const info = json<AgentInfo>(payload);
+        await this.updatePanel(session, (panel) => {
+          panel.info = info;
+          return true;
+        });
         return;
       }
       case Frame.ResponseHead: {
@@ -486,7 +556,6 @@ export class Relay extends DurableObject<Env> {
 
   private async relayRequest(request: Request, agent: WebSocket, url: URL): Promise<Response> {
     const firstLoad = this.env.EDGEPORT_FIRST_LOAD !== 'off';
-    const setCookie = firstLoad ? this.learner.observe(request, url) : undefined;
     const id = this.newStreamId();
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
 
@@ -516,14 +585,17 @@ export class Relay extends DurableObject<Env> {
     let body: ReadableStream<Uint8Array> | null = bodyless ? null : readable;
     const panel = this.env.EDGEPORT_PANEL !== 'off';
     if (body && (firstLoad || panel) && isHtmlNavigation(request, headers)) {
-      const info = this.info ?? (await this.ctx.storage.get<AgentInfo>('info'));
+      const info = panel ? (await this.panelState(this.agentSession(agent)))?.info : undefined;
       body = enhanceHtml(body, firstLoad ? await this.learner.preloadsFor(url) : [], {
         hint: firstLoad,
         extra: panel ? panelScript(this.label(url, info)) : '',
       });
       headers.delete('content-length');
     }
-    if (setCookie) headers.append('set-cookie', setCookie);
+    if (firstLoad && response.status >= 200 && response.status < 300) {
+      const setCookie = this.learner.observe(request, url, headers);
+      if (setCookie) headers.append('set-cookie', setCookie);
+    }
     return new Response(body, {
       status: response.status,
       statusText: response.statusText,
@@ -553,6 +625,8 @@ export class Relay extends DurableObject<Env> {
   // ---- browser WebSockets -----------------------------------------------
 
   private async bridgeSocket(request: Request, agent: WebSocket, url: URL): Promise<Response> {
+    const path = url.pathname + url.search;
+    if (!isOriginPath(path)) return new Response('invalid origin WebSocket path\n', { status: 400 });
     const id = this.newStreamId();
     const protocols = (request.headers.get('sec-websocket-protocol') ?? '')
       .split(',')
@@ -562,7 +636,7 @@ export class Relay extends DurableObject<Env> {
     const accepted = new Promise<SocketAccept>((resolve, reject) => {
       this.opening.set(id, { accept: resolve, fail: reject });
     });
-    agent.send(encode(Frame.SocketOpen, id, { path: url.pathname + url.search, headers: forwardable(request.headers, true), protocols }));
+    agent.send(encode(Frame.SocketOpen, id, { path, headers: forwardable(request.headers, true), protocols }));
 
     let accept: SocketAccept;
     try {
@@ -583,6 +657,16 @@ export class Relay extends DurableObject<Env> {
 }
 
 // ---- helpers --------------------------------------------------------------
+
+const PANEL_HEADERS = { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
+
+function panelJson(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: PANEL_HEADERS });
+}
+
+function panelError(error: string, status: number): Response {
+  return panelJson({ ok: false, error }, status);
+}
 
 function forwardable(headers: Headers, socket = false): HeaderList {
   const list: HeaderList = [];

@@ -10,7 +10,8 @@
 export const AGENT_PATH = '/_edgeport/connect';
 export const PING_TEXT = 'edgeport:ping';
 export const PONG_TEXT = 'edgeport:pong';
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const AGENT_SESSION_HEADER = 'x-edgeport-session';
 /** Package version; the edge reports it so `edgeport doctor` can spot a stale Worker. */
 export const EDGEPORT_VERSION = '0.2.0';
 /** Header on every response the edge itself produces. */
@@ -58,6 +59,12 @@ export const INFO_PATH = '/_edgeport/info';
 export const QR_PATH = '/_edgeport/qr';
 
 export type HeaderList = [string, string][];
+
+export function isOriginPath(target: string): boolean {
+  const path = target.split('?', 1)[0]!;
+  return path.startsWith('/') && !path.startsWith('//') && !path.includes('\\') &&
+    !target.includes('#') && !/[\u0000-\u0020\u007f]/.test(target);
+}
 
 export interface RequestHead {
   method: string;

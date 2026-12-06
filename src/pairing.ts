@@ -1,13 +1,11 @@
 // Who may message the agent from the preview panel.
 //
 // The panel's composer turns text into instructions for a coding agent, so
-// only the owner may use it. A browser qualifies when Cloudflare Access
-// verified its user (the Worker strips client-sent identity headers and sets
-// them only after checking the JWT), or when it holds a pairing cookie. A
-// pairing cookie comes from a one-time link that only the agent's machine can
+// only a browser paired with the current agent session may use it. The cookie
+// comes from a one-time link that only the agent's machine can
 // mint (`edgeport pair`, authenticated with EDGEPORT_SECRET); it is HttpOnly,
-// Secure, SameSite=Strict, bound to the hostname and signed with the secret,
-// so rotating the secret unpairs every browser.
+// Secure, SameSite=Strict, bound to the hostname and session, and signed
+// with the secret.
 
 export const PAIR_COOKIE = '__edgeport_pair';
 export const PAIR_PATH = '/_edgeport/pair';
@@ -26,14 +24,15 @@ export function randomCode(): string {
   return b64url(crypto.getRandomValues(new Uint8Array(18)));
 }
 
-async function sign(secret: string, host: string, exp: number): Promise<string> {
+async function sign(secret: string, host: string, session: string, browser: string, exp: number): Promise<string> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(`edgeport-pair|${host}|${exp}`)));
+  return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(`edgeport-pair|${host}|${session}|${browser}|${exp}`)));
 }
 
-export async function pairCookie(secret: string, host: string, now = Date.now()): Promise<string> {
+export async function pairCookie(secret: string, host: string, session: string, now = Date.now()): Promise<string> {
   const exp = Math.floor(now / 1000) + PAIR_COOKIE_TTL_S;
-  const value = `${exp}.${await sign(secret, host, exp)}`;
+  const browser = randomCode();
+  const value = `${exp}.${browser}.${await sign(secret, host, session, browser, exp)}`;
   return `${PAIR_COOKIE}=${value}; Path=/; Max-Age=${PAIR_COOKIE_TTL_S}; HttpOnly; Secure; SameSite=Strict`;
 }
 
@@ -45,15 +44,15 @@ export function readCookie(request: Request, name: string): string | undefined {
   return undefined;
 }
 
-export async function isPaired(request: Request, secret: string | undefined, host: string, now = Date.now()): Promise<boolean> {
+export async function pairedBrowser(request: Request, secret: string | undefined, host: string, session: string, now = Date.now()): Promise<string | undefined> {
   const value = readCookie(request, PAIR_COOKIE);
-  if (!secret || !value) return false;
-  const [expText, sig] = value.split('.');
+  if (!secret || !value) return undefined;
+  const [expText, browser, sig, extra] = value.split('.');
   const exp = Number(expText);
-  if (!sig || !Number.isFinite(exp) || exp * 1000 < now) return false;
-  const expected = await sign(secret, host, exp);
+  if (extra !== undefined || !browser || !/^[\w-]{24}$/.test(browser) || !sig || !/^[\w-]{43}$/.test(sig) || !Number.isSafeInteger(exp) || exp * 1000 < now) return undefined;
+  const expected = await sign(secret, host, session, browser, exp);
   const [a, b] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(sig)), crypto.subtle.digest('SHA-256', enc.encode(expected))]);
-  return timingSafeEqual(new Uint8Array(a), new Uint8Array(b));
+  return timingSafeEqual(new Uint8Array(a), new Uint8Array(b)) ? browser : undefined;
 }
 
 function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {

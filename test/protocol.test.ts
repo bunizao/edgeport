@@ -80,6 +80,7 @@ test('QR matrix has the right size and finder patterns', async () => {
   }
   expect(() => qrMatrix('x'.repeat(300))).toThrow();
   expect(qrSvg('hi')).toStartWith('<svg');
+});
 
 test('WebSocket paths stay on the configured origin', () => {
   const origin = new URL('https://origin.example.invalid:8443/base');

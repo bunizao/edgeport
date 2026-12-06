@@ -88,18 +88,21 @@ Cloudflare Access credentials at the edge.
   the branch, last commit, pull request and CI checks (the agent reads them
   with `git` and `gh`), plus messages sent with `edgeport say`. The tab title
   gets a `[branch]` prefix and the favicon a coloured dot, so several previews
-  are easy to tell apart. `setup --panel off` disables it. Without `--access`,
-  anyone with the URL can see this, like the page itself.
-- **Messaging the agent:** a paired browser (open the one-time link the agent
-  prints, or run `edgeport pair`) can write to the agent from the panel. Each
-  message carries the page and window size; the target button attaches an
-  element you click on the page, and page errors (uncaught, rejected promises,
-  `console.error`) can be attached in one click. The QR button opens the page
-  on a phone, already paired. `Alt+.` opens and closes the panel; drag the
-  pill to any corner and it stays there.
+  are easy to tell apart. Without `--access`, anyone with the URL can see the
+  panel and its status. Opening a one-time pairing link grants one browser
+  permission to message the running agent and view its own sent messages.
+  Reconnecting the same agent keeps the pairing. Starting a new agent clears
+  the old pairings and messages. Pair only on previews whose scripts you trust.
+  `setup --panel off` disables both the panel and its API.
+- **Messaging the agent:** each message carries the page and window size; the
+  target button attaches an element you click on the page, and page errors
+  (uncaught, rejected promises, `console.error`) can be attached in one click.
+  The QR button opens the page on a phone, already paired. `Alt+.` opens and
+  closes the panel; drag the pill to any corner and it stays there.
 - **First loads:** the edge learns each page's modules and adds
   `modulepreload` links next time, warms a restarted dev server, and shows a
-  small loading hint on slow loads. `setup --first-load off` disables it.
+  small loading hint on slow loads. Learning is limited to recent pages and
+  successful JavaScript responses. `setup --first-load off` disables it.
 - **Limits:** for development, not production traffic. Request bodies are
   capped by your Workers plan.
 
@@ -109,6 +112,9 @@ Cloudflare Access credentials at the edge.
 bun install
 bun run check && bun run test && bun run test:e2e && bun run build
 ```
+
+Update the Worker with `setup` before starting a newer CLI. Run `doctor` once
+the agent connects.
 
 Release: bump `version` in `package.json`, merge, publish a GitHub release
 `v<version>`; CI publishes to npm. Wire format: [`src/protocol.ts`](src/protocol.ts).

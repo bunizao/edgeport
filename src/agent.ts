@@ -9,12 +9,14 @@ import http from 'node:http';
 import https from 'node:https';
 import {
   AGENT_PATH,
+  AGENT_SESSION_HEADER,
   Frame,
   HOP_BY_HOP,
   PING_TEXT,
   PROTOCOL_VERSION,
   decode,
   encode,
+  isOriginPath,
   json,
   sendableCloseCode,
   text,
@@ -52,9 +54,7 @@ const HIGH_WATER = 4 * 1024 * 1024;
 export function originSocketUrl(origin: URL, target: string): URL {
   const query = target.indexOf('?');
   const pathname = query < 0 ? target : target.slice(0, query);
-  if (!pathname.startsWith('/') || pathname.startsWith('//') || pathname.includes('\\') || target.includes('#') || /[\u0000-\u0020\u007f]/.test(target)) {
-    throw new Error('invalid origin WebSocket path');
-  }
+  if (!isOriginPath(target)) throw new Error('invalid origin WebSocket path');
   const url = new URL(origin.origin);
   url.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname = pathname;
@@ -69,6 +69,7 @@ export class Agent {
   private pingTimer?: ReturnType<typeof setInterval>;
   private infoTimer?: ReturnType<typeof setInterval>;
   private paired = false;
+  private readonly session = crypto.randomUUID();
   private requests = new Map<number, http.ClientRequest>();
   private responses = new Map<number, http.IncomingMessage>();
   private sockets = new Map<number, SocketLike>();
@@ -102,7 +103,11 @@ export class Agent {
     let socket: SocketLike;
     try {
       socket = openSocket(url.toString(), {
-        headers: { authorization: `Bearer ${this.options.secret}`, 'x-edgeport-version': String(PROTOCOL_VERSION) },
+        headers: {
+          authorization: `Bearer ${this.options.secret}`,
+          'x-edgeport-version': String(PROTOCOL_VERSION),
+          [AGENT_SESSION_HEADER]: this.session,
+        },
       });
     } catch (error) {
       this.log(`edgeport: ${error instanceof Error ? error.message : error}`);
@@ -115,7 +120,6 @@ export class Agent {
       this.attempt = 0;
       this.log(`edgeport: ${this.edge.origin} -> ${this.origin.origin}`);
       if (this.options.pair !== false && !this.paired) {
-        this.paired = true;
         void this.printPairLink();
       }
       clearInterval(this.pingTimer);
@@ -175,7 +179,10 @@ export class Agent {
         body: JSON.stringify({ pair: true }),
       });
       const { url } = (await response.json()) as { url?: string };
-      if (url) this.log(`edgeport: to message the agent from the preview panel, open this once (10 min): ${url}`);
+      if (url) {
+        this.paired = true;
+        this.log(`edgeport: to message the agent from the preview panel, open this once (10 min): ${url}`);
+      }
     } catch {
       // older edge, or offline: the panel simply stays read-only
     }

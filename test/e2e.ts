@@ -1,5 +1,5 @@
 // End-to-end check against a running `wrangler dev` edge on :8787.
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Agent } from '../src/agent';
@@ -7,22 +7,32 @@ import { startOrigin } from './origin';
 
 // Uses EDGE if set (a deployed edge, or one you started), otherwise starts
 // `wrangler dev` with a throwaway test secret.
-let wrangler: ReturnType<typeof Bun.spawn> | undefined;
 let EDGE = process.env.EDGE;
 const SECRET = process.env.EDGEPORT_SECRET ?? 'test-secret';
-if (!EDGE) {
-  const port = 8790 + Math.floor(Math.random() * 100);
-  wrangler = Bun.spawn(['bunx', 'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port), '--var', `EDGEPORT_SECRET:${SECRET}`, '--persist-to', mkdtempSync(join(tmpdir(), 'edgeport-e2e-'))], { stdout: 'pipe', stderr: 'pipe' });
-  EDGE = `http://127.0.0.1:${port}`;
-  for (let i = 0; ; i++) {
-    if (i > 120) throw new Error('wrangler dev did not start');
-    const up = await fetch(EDGE).then((r) => r.status === 502, () => false);
-    if (up) break;
+async function startEdge(panel: 'on' | 'off') {
+  const port = (panel === 'on' ? 8790 : 8890) + Math.floor(Math.random() * 100);
+  const state = mkdtempSync(join(tmpdir(), 'edgeport-e2e-'));
+  const worker = Bun.spawn([
+    'bunx', 'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(port),
+    '--var', `EDGEPORT_SECRET:${SECRET}`, '--var', `EDGEPORT_PANEL:${panel}`, '--persist-to', state,
+  ], { stdout: 'pipe', stderr: 'pipe' });
+  process.once('exit', () => {
+    worker.kill();
+    rmSync(state, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    const up = await fetch(url).then((response) => response.status === 502, () => false);
+    if (up) return url;
     await Bun.sleep(500);
   }
+  throw new Error('wrangler dev did not start');
 }
+const local = !EDGE;
+EDGE ??= await startEdge('on');
 const origin = startOrigin();
-const agent = new Agent({ edge: EDGE, secret: SECRET, origin: `http://127.0.0.1:${origin.port}`, hostHeader: 'localhost:4321', log: (l) => console.log('  [agent]', l) });
+const settings = { secret: SECRET, origin: `http://127.0.0.1:${origin.port}`, hostHeader: 'localhost:4321', pair: false };
+const agent = new Agent({ ...settings, edge: EDGE, log: (line) => console.log('  [agent]', line) });
 agent.start();
 await Bun.sleep(1500);
 
@@ -98,39 +108,93 @@ const agentPost = (body: object) => fetch(`${EDGE}/_edgeport/connect`, { method:
 const panelPost = (headers: Record<string, string>) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ text: 'make the header blue' }) });
 check('panel write refused without pairing', (await panelPost({ origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
 const { url: pairUrl } = await agentPost({ pair: true });
-const redeemed = await fetch(pairUrl!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' });
-const cookie = (redeemed.headers.get('set-cookie') ?? '').split(';')[0]!;
-check('pairing link sets an HttpOnly SameSite=Strict cookie', redeemed.status === 303 && /HttpOnly/.test(redeemed.headers.get('set-cookie') ?? '') && /SameSite=Strict/.test(redeemed.headers.get('set-cookie') ?? ''), redeemed.headers.get('set-cookie'));
-check('pairing link works once', (await fetch(pairUrl!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' })).status === 410);
+const redeem = (url: string) => fetch(url.replace(/^https?:\/\/[^/]+/, EDGE!), { redirect: 'manual' });
+const redemptions = await Promise.all([redeem(pairUrl!), redeem(pairUrl!)]);
+const redeemed = redemptions.find((response) => response.status === 303);
+const cookie = (redeemed?.headers.get('set-cookie') ?? '').split(';')[0]!;
+check('pairing link sets an HttpOnly SameSite=Strict cookie', Boolean(redeemed && /HttpOnly/.test(redeemed.headers.get('set-cookie') ?? '') && /SameSite=Strict/.test(redeemed.headers.get('set-cookie') ?? '')));
+check('concurrent pair redemptions have a single winner', redemptions.map((response) => response.status).sort().join() === '303,410');
 check('cross-origin write refused even when paired', (await panelPost({ cookie, origin: 'https://evil.example', 'x-edgeport-panel': '1' })).status === 403);
 check('forged cookie refused', (await panelPost({ cookie: cookie.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')), origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
 check('paired browser can message the agent', (await panelPost({ cookie, origin: EDGE, 'x-edgeport-panel': '1' })).ok);
 const shown = (await (await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } })).json()) as { canWrite: boolean; sent: unknown[] };
 const hidden = (await (await fetch(`${EDGE}/_edgeport/info`)).json()) as { canWrite: boolean; sent: unknown[] };
-check('sent messages shown only to the paired browser', shown.canWrite && shown.sent.length === 1 && !hidden.canWrite && hidden.sent.length === 0, { shown, hidden });
-const inbox1 = await agentPost({ inbox: {} });
-const inbox2 = await agentPost({ inbox: {} });
-check('agent reads the inbox once', inbox1.messages?.[0]?.text === 'make the header blue' && inbox2.messages?.length === 0, { inbox1, inbox2 });
-const panelJson = (body: object) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: EDGE, 'x-edgeport-panel': '1' }, body: JSON.stringify(body) });
-await panelJson({ text: 'this one', context: { page: '/page', viewport: '390×844', element: { selector: 'a.cta', text: 'Go' }, errors: ['TypeError: x'], evil: 'dropped' } });
+check('sent messages hidden from unpaired browsers', shown.canWrite && shown.sent.length === 1 && !hidden.canWrite && hidden.sent.length === 0, { shown, hidden });
+const { url: secondPair } = await agentPost({ pair: true });
+const secondCookie = (await redeem(secondPair!)).headers.get('set-cookie')!.split(';')[0]!;
+const secondView = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie: secondCookie } }).then((response) => response.json()) as { canWrite: boolean; sent: unknown[] };
+check('another paired browser cannot read the first browser’s messages', secondView.canWrite && secondView.sent.length === 0);
+
+const inboxes = await Promise.all([agentPost({ inbox: {} }), agentPost({ inbox: {} })]);
+const messages = inboxes.flatMap((inbox) => inbox.messages ?? []);
+check('concurrent inbox reads deliver each message once', messages.length === 1 && messages[0]?.text === 'make the header blue');
+const panelJson = (body: object, as = cookie) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: as, origin: EDGE, 'x-edgeport-panel': '1' }, body: JSON.stringify(body) });
+const phone = (await (await panelJson({ pair: true, next: '/page' })).json()) as { url?: string };
+const phoneRedeem = await redeem(phone.url!);
+const phoneCookie = (phoneRedeem.headers.get('set-cookie') ?? '').split(';')[0]!;
+check('paired browser can pair a phone that lands on the same page', phoneRedeem.status === 303 && phoneRedeem.headers.get('location') === '/page' && phoneCookie.startsWith('__edgeport_pair='), phoneRedeem.headers.get('location'));
+check('unpaired browser cannot mint pairing links', (await panelJson({ pair: true }, '')).status === 403);
+await panelJson({ text: 'this one', context: { page: '/page', viewport: '390×844', element: { selector: 'a.cta', text: 'Go' }, errors: ['TypeError: x'], evil: 'dropped' } }, phoneCookie);
 const inbox3 = (await agentPost({ inbox: {} })) as { messages?: { context?: Record<string, unknown> }[] };
 check('message carries cleaned page context', JSON.stringify(inbox3.messages?.[0]?.context) === JSON.stringify({ page: '/page', viewport: '390×844', element: { selector: 'a.cta', text: 'Go' }, errors: ['TypeError: x'] }), inbox3);
-const phone = (await (await panelJson({ pair: true, next: '/page' })).json()) as { url?: string };
-const phoneRedeem = await fetch(phone.url!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' });
-check('paired browser can pair a phone that lands on the same page', phoneRedeem.status === 303 && phoneRedeem.headers.get('location') === '/page' && /__edgeport_pair=/.test(phoneRedeem.headers.get('set-cookie') ?? ''), phoneRedeem.headers.get('location'));
-const unpairedPhone = await fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', origin: EDGE, 'x-edgeport-panel': '1' }, body: JSON.stringify({ pair: true }) });
-check('unpaired browser cannot mint pairing links', unpairedPhone.status === 403, unpairedPhone.status);
 const qrOk = await fetch(`${EDGE}/_edgeport/qr?u=${encodeURIComponent(`${EDGE}/page`)}`);
 const qrBad = await fetch(`${EDGE}/_edgeport/qr?u=${encodeURIComponent('https://evil.example/')}`);
 check('QR codes only for URLs on this preview', qrOk.ok && (qrOk.headers.get('content-type') ?? '').includes('svg') && qrBad.status === 400, [qrOk.status, qrBad.status]);
 
+const navigationHeaders = { accept: 'text/html', 'sec-fetch-dest': 'document', 'accept-encoding': 'identity' };
+const learnedCookie = (await fetch(`${EDGE}/page?learning=1`, { headers: navigationHeaders })).headers.getSetCookie().find((value) => value.startsWith('__edgeport_client='))!.split(';')[0]!;
+for (const resource of ['/entry.js', '/nope', '/hello']) {
+  await (await fetch(`${EDGE}${resource}`, { headers: { cookie: learnedCookie, 'sec-fetch-dest': 'script' } })).arrayBuffer();
+}
+await Bun.sleep(2300);
+const learned = await fetch(`${EDGE}/page`, { headers: navigationHeaders }).then((response) => response.text());
+check('learning preloads only successful JavaScript responses on the preview origin',
+  learned.includes(`rel="modulepreload" href="${EDGE}/entry.js"`) &&
+  !learned.includes(`href="${EDGE}/hello"`) && !learned.includes(`href="${EDGE}/nope"`));
+
+const { url: stalePair } = await agentPost({ pair: true });
+check('previous inbox can still receive a message before reconnect', (await panelPost({ cookie, origin: EDGE, 'x-edgeport-panel': '1' })).ok);
 agent.stop();
 await Bun.sleep(500);
 const offline = await fetch(`${EDGE}/hello`);
 check('offline page after agent stops', offline.status === 502);
 
+agent.start();
+await Bun.sleep(1000);
+const reconnectedView = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } }).then((response) => response.json()) as { canWrite: boolean; sent: unknown[] };
+check('reconnecting the same agent preserves pairing', reconnectedView.canWrite && reconnectedView.sent.length === 2);
+agent.stop();
+await Bun.sleep(500);
+
+const replacement = new Agent({ ...settings, edge: EDGE, info: false });
+replacement.start();
+await Bun.sleep(1000);
+const fresh = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } }).then((response) => response.json()) as {
+  agentConnected: boolean; canWrite: boolean; sent: unknown[]; messages: unknown[]; info: object;
+};
+check('a replacement agent starts with an empty panel', fresh.agentConnected && !fresh.canWrite && !fresh.sent.length && !fresh.messages.length && !Object.keys(fresh.info).length);
+check('the prior session cookie is refused', (await panelPost({ cookie, origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
+check('the prior session pairing link is refused', (await redeem(stalePair!)).status === 410);
+check('the prior session inbox is cleared', (await agentPost({ inbox: {} })).messages?.length === 0);
+replacement.stop();
+
+if (local) {
+  const disabledEdge = await startEdge('off');
+  const disabledAgent = new Agent({ ...settings, edge: disabledEdge });
+  disabledAgent.start();
+  await Bun.sleep(1000);
+  const disabledPage = await fetch(`${disabledEdge}/page`, { headers: navigationHeaders }).then((response) => response.text());
+  const routes = await Promise.all([
+    fetch(`${disabledEdge}/_edgeport/info`),
+    fetch(`${disabledEdge}/_edgeport/info`, { method: 'POST' }),
+    fetch(`${disabledEdge}/_edgeport/pair`),
+    fetch(`${disabledEdge}/_edgeport/connect`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}` }, body: '{"pair":true}' }),
+  ]);
+  check('panel off blocks panel APIs and still serves the preview', disabledPage.includes('<title>Page</title>') && !disabledPage.includes('data-edgeport-panel') && routes.every((response) => response.status === 404));
+  disabledAgent.stop();
+}
+
 origin.stop(true);
-wrangler?.kill();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);
 

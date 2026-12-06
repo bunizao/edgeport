@@ -6,7 +6,7 @@ import path from 'node:path';
 import pkg from '../package.json';
 import { doctor } from '../src/doctor';
 import { readEdgeConfig, readEnvFile } from '../src/env-file';
-import { EDGEPORT_VERSION } from '../src/protocol';
+import { EDGEPORT_VERSION, PROTOCOL_VERSION } from '../src/protocol';
 import { fillEdge, resolveEdge, slug } from '../src/name';
 import { matchesPattern, setup, type SetupOptions } from '../src/setup';
 
@@ -280,7 +280,7 @@ describe('doctor', () => {
       if (url.endsWith('/_edgeport/connect')) {
         const auth = (init.headers as Record<string, string> | undefined)?.authorization;
         if (!auth) return new Response('expects ws', { status: 426, headers: { 'x-edgeport': EDGEPORT_VERSION } });
-        return Response.json({ ok: true, version: EDGEPORT_VERSION, agentConnected: true, access: false }, { headers: { 'x-edgeport': EDGEPORT_VERSION } });
+        return Response.json({ ok: true, version: EDGEPORT_VERSION, protocol: PROTOCOL_VERSION, agentConnected: true, access: false }, { headers: { 'x-edgeport': EDGEPORT_VERSION } });
       }
       return new Response('ok');
     });
@@ -307,9 +307,18 @@ describe('doctor', () => {
     expect(wrong.checks.at(-1)!.check).toBe('secret');
   });
 
+  test('doctor flags an old protocol at the same package version', async () => {
+    const fetcher = make((_url, init) => init.headers
+      ? Response.json({ ok: true, version: EDGEPORT_VERSION, protocol: PROTOCOL_VERSION - 1, agentConnected: true })
+      : new Response(null, { status: 426, headers: { 'x-edgeport': EDGEPORT_VERSION } }));
+    const result = await doctor({ edge, secret: 's', fetcher });
+    expect(result.ok).toBe(false);
+    expect(result.checks.find((check) => check.check === 'worker version')?.ok).toBe(false);
+  });
+
   test('an offline agent makes doctor fail', async () => {
     const fetcher = make((_url, init) => init.headers
-      ? Response.json({ ok: true, version: EDGEPORT_VERSION, agentConnected: false })
+      ? Response.json({ ok: true, version: EDGEPORT_VERSION, protocol: PROTOCOL_VERSION, agentConnected: false })
       : new Response(null, { status: 426, headers: { 'x-edgeport': EDGEPORT_VERSION } }));
     const result = await doctor({ edge, secret: 's', fetcher });
     expect(result.ok).toBe(false);

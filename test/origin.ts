@@ -21,6 +21,7 @@ export function startOrigin(port = 0) {
           accessClient: req.headers.get('cf-access-client-secret'), authorization: req.headers.get('authorization'),
         });
       }
+      if (url.pathname === '/entry.js') return new Response('export {};', { headers: { 'content-type': 'text/javascript' } });
       if (url.pathname === '/cookies') {
         const h = new Headers();
         h.append('set-cookie', 'a=1; Path=/');

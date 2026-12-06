@@ -1,7 +1,7 @@
 // `edgeport doctor`: checks each link of the chain from this machine to the
 // browser and says what to do about the first broken one.
 
-import { AGENT_PATH, EDGEPORT_VERSION, EDGE_HEADER } from './protocol';
+import { AGENT_PATH, EDGEPORT_VERSION, EDGE_HEADER, PROTOCOL_VERSION } from './protocol';
 
 export interface DoctorOptions {
   edge?: string;
@@ -69,17 +69,18 @@ export async function doctor(options: DoctorOptions): Promise<DoctorResult> {
     add({ check: 'secret', ok: false, detail: 'the Worker rejects EDGEPORT_SECRET', fix: 'run setup again: it puts the secret from your env file on the Worker' });
     return result;
   }
-  const state = (await status.json().catch(() => ({}))) as { ok?: boolean; version?: string; agentConnected?: boolean; access?: boolean } | null;
+  const state = (await status.json().catch(() => ({}))) as { ok?: boolean; version?: string; protocol?: number; agentConnected?: boolean; access?: boolean } | null;
   if (!status.ok || state?.ok !== true) {
     add({ check: 'secret', ok: false, detail: `the authenticated edge check returned HTTP ${status.status} or invalid status data`, fix: 'check that the hostname reaches edgeport, then rerun doctor' });
     return result;
   }
   add({ check: 'secret', ok: true, detail: 'the Worker accepts EDGEPORT_SECRET' });
+  const compatible = state.version === EDGEPORT_VERSION && state.protocol === PROTOCOL_VERSION;
   add({
     check: 'worker version',
-    ok: state.version === EDGEPORT_VERSION,
-    detail: `Worker ${state.version ?? 'unknown'}, CLI ${EDGEPORT_VERSION}`,
-    fix: state.version === EDGEPORT_VERSION ? undefined : 'run setup again to deploy the matching Worker',
+    ok: compatible,
+    detail: `Worker ${state.version ?? 'unknown'} (protocol ${state.protocol ?? 'unknown'}), CLI ${EDGEPORT_VERSION} (protocol ${PROTOCOL_VERSION})`,
+    fix: compatible ? undefined : 'run setup again to deploy the matching Worker',
   });
 
   // Is the page itself protected the way the Worker thinks?

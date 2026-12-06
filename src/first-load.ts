@@ -13,127 +13,127 @@
 // - A loading hint: a thin progress bar and a small label that appear only
 //   if the page takes longer than half a second, and fade out once it loads.
 
+import { readCookie } from './pairing';
+import { isOriginPath } from './protocol';
+
 const LEARN_WINDOW_MS = 20_000;
+const MAX_SESSIONS = 128;
+const MAX_PAGES = 64;
 const MAX_PRELOADS = 400;
-const STORAGE_PREFIX = 'preload:';
+const MAX_PATH_CHARS = 1_024;
+const MAX_PAGE_CHARS = 12 * 1024;
+const PRELOAD_KEY = 'preloads';
+export const CLIENT_COOKIE = '__edgeport_client';
 
 interface Session {
   page: string;
   until: number;
   urls: Set<string>;
+  chars: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface LearnedPage {
+  path: string;
+  urls: string[];
 }
 
 export class PreloadLearner {
   private sessions = new Map<string, Session>();
-  private cache = new Map<string, string[]>();
 
   constructor(private readonly storage: DurableObjectStorage) {}
 
-  /**
-   * Called for every relayed request. For a page navigation without a client
-   * cookie it returns a Set-Cookie value to add to the response: requests from
-   * one browser can arrive from several IPs, so the cookie ties them together.
-   */
-  observe(request: Request, url: URL): string | undefined {
+  /** Learn only from successful HTML and script responses. */
+  observe(request: Request, url: URL, headers: Headers): string | undefined {
+    if (request.method !== 'GET' || !safePath(url.pathname + url.search)) return undefined;
     const dest = request.headers.get('sec-fetch-dest');
-    let client = readCookie(request, CLIENT_COOKIE);
-    let setCookie: string | undefined;
-    if (!client && dest === 'document') {
-      client = crypto.randomUUID();
-      setCookie = `${CLIENT_COOKIE}=${client}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly${url.protocol === 'https:' ? '; Secure' : ''}`;
-    }
-    if (!client) return undefined;
+    const contentType = headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+    const rawClient = readCookie(request, CLIENT_COOKIE);
+    const client = rawClient && /^[a-f0-9-]{36}$/.test(rawClient) ? rawClient : undefined;
     const now = Date.now();
-    if (request.method !== 'GET') return setCookie;
 
-    if (dest === 'document') {
-      this.flush(client);
-      this.sessions.set(client, { page: pageKey(url), until: now + LEARN_WINDOW_MS, urls: new Set() });
-      return setCookie;
+    if (dest === 'document' && contentType === 'text/html') {
+      this.flushExpired(now);
+      const id = client ?? crypto.randomUUID();
+      this.flush(id);
+      if (this.sessions.size >= MAX_SESSIONS) this.flush(this.sessions.keys().next().value!);
+      this.sessions.set(id, { page: url.pathname, until: now + LEARN_WINDOW_MS, urls: new Set(), chars: 0 });
+      if (!client) return `${CLIENT_COOKIE}=${id}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly${url.protocol === 'https:' ? '; Secure' : ''}`;
+      return undefined;
     }
-    if (dest !== 'script') return undefined;
+
+    if (!client || dest !== 'script' || !contentType || !/^(?:application|text)\/(?:javascript|ecmascript)$/.test(contentType)) return undefined;
     const session = this.sessions.get(client);
     if (!session) return undefined;
-    if (now > session.until) {
+    if (now >= session.until) {
       this.flush(client);
       return undefined;
     }
-    // Skip HMR-stamped URLs: they change on every edit.
-    if (url.searchParams.has('t')) return undefined;
-    if (session.urls.size < MAX_PRELOADS) {
-      session.urls.add(url.pathname + url.search);
-      // Persist as it grows, so a page that is never left still teaches.
-      this.scheduleFlush(client);
+    const path = url.pathname + url.search;
+    if (url.searchParams.has('t') || session.urls.has(path) || session.urls.size >= MAX_PRELOADS || session.chars + path.length > MAX_PAGE_CHARS) return undefined;
+    session.urls.add(path);
+    session.chars += path.length;
+    if (!session.timer) {
+      session.timer = setTimeout(() => {
+        session.timer = undefined;
+        this.save(session);
+      }, 2_000);
     }
     return undefined;
   }
 
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  private scheduleFlush(client: string): void {
-    clearTimeout(this.timers.get(client) ?? null);
-    this.timers.set(
-      client,
-      setTimeout(() => {
-        this.timers.delete(client);
-        const session = this.sessions.get(client);
-        if (session) this.save(session);
-      }, 2_000),
-    );
-  }
-
   private save(session: Session): void {
     if (session.urls.size === 0) return;
-    const urls = [...session.urls];
-    this.cache.set(session.page, urls);
-    void this.storage.put(STORAGE_PREFIX + session.page, urls).catch(() => {});
+    const page = { path: session.page, urls: [...session.urls] };
+    void this.storage.transaction(async (txn) => {
+      const pages = await txn.get<LearnedPage[]>(PRELOAD_KEY) ?? [];
+      await txn.put(PRELOAD_KEY, [page, ...pages.filter(({ path }) => path !== page.path)].slice(0, MAX_PAGES));
+    }).catch(() => {});
   }
 
   private flush(client: string): void {
     const session = this.sessions.get(client);
     if (!session) return;
     this.sessions.delete(client);
-    clearTimeout(this.timers.get(client) ?? null);
-    this.timers.delete(client);
-    this.save(session);
+    if (session.timer) {
+      clearTimeout(session.timer);
+      this.save(session);
+    }
   }
 
-  /** Every learned page and its modules, for warming a freshly connected origin. */
+  private flushExpired(now: number): void {
+    for (const [client, session] of this.sessions) {
+      if (session.until <= now) this.flush(client);
+    }
+  }
+
+  /** Warm recent pages and modules without scanning the old per-page keys. */
   async warmList(limit = 1_000): Promise<string[]> {
     const all = new Set<string>();
-    const stored = await this.storage.list<string[]>({ prefix: STORAGE_PREFIX }).catch(() => new Map<string, string[]>());
-    for (const [key, urls] of stored) {
-      all.add(key.slice(STORAGE_PREFIX.length));
-      for (const url of urls) all.add(url);
-      if (all.size >= limit) break;
+    const pages = await this.storage.get<LearnedPage[]>(PRELOAD_KEY).catch(() => undefined) ?? [];
+    for (const { path, urls } of pages) {
+      for (const target of [path, ...urls]) {
+        if (safePath(target)) all.add(target);
+        if (all.size >= limit) return [...all];
+      }
     }
-    return [...all].slice(0, limit);
+    return [...all];
   }
 
   async preloadsFor(url: URL): Promise<string[]> {
-    const key = pageKey(url);
-    const cached = this.cache.get(key);
-    if (cached) return cached;
-    const stored = (await this.storage.get<string[]>(STORAGE_PREFIX + key).catch(() => undefined)) ?? [];
-    this.cache.set(key, stored);
-    return stored;
+    const pages = await this.storage.get<LearnedPage[]>(PRELOAD_KEY).catch(() => undefined) ?? [];
+    const paths = pages.find(({ path }) => path === url.pathname)?.urls ?? [];
+    return paths.filter(safePath).map((path) => url.origin + path);
+  }
+
+  async discardLegacyPageBatch(): Promise<void> {
+    const legacy = await this.storage.list({ prefix: 'preload:', limit: 32 });
+    if (legacy.size) await this.storage.delete([...legacy.keys()]);
   }
 }
 
-const CLIENT_COOKIE = '__edgeport_client';
-
-function readCookie(request: Request, name: string): string | undefined {
-  const header = request.headers.get('cookie');
-  if (!header) return undefined;
-  for (const part of header.split(';')) {
-    const [key, ...rest] = part.trim().split('=');
-    if (key === name) return rest.join('=') || undefined;
-  }
-  return undefined;
-}
-
-function pageKey(url: URL): string {
-  return url.pathname;
+function safePath(path: string): boolean {
+  return path.length <= MAX_PATH_CHARS && isOriginPath(path);
 }
 
 export function isHtmlNavigation(request: Request, headers: Headers): boolean {
