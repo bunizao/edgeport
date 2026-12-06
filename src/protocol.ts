@@ -55,6 +55,7 @@ export interface AgentInfo {
 
 /** Path on the edge that serves the panel's JSON. */
 export const INFO_PATH = '/_edgeport/info';
+export const QR_PATH = '/_edgeport/qr';
 
 export type HeaderList = [string, string][];
 

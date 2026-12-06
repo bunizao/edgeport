@@ -1,6 +1,7 @@
 // The preview panel: a small floating pill in the corner of every previewed
 // page with the branch, pull request, CI checks, last commit and messages
-// from the agent, plus a tab title prefix and a favicon badge so several
+// from the agent, a composer that can point at an element on the page and
+// carries page errors, a QR code for phones, plus a tab title prefix and a favicon badge so several
 // previews are easy to tell apart. Runs in a shadow root and touches nothing
 // else on the page. Dependency-free on purpose.
 //
@@ -8,7 +9,7 @@
 // rows instead of boxed sections, a crisp 1px ring over layered soft shadows;
 // colour only where it carries state (checks).
 
-import { INFO_PATH } from './protocol';
+import { INFO_PATH, QR_PATH } from './protocol';
 
 export function labelColor(label: string): string {
   let hash = 0;
@@ -17,7 +18,7 @@ export function labelColor(label: string): string {
 }
 
 export function panelScript(label: string): string {
-  const config = JSON.stringify({ label, color: labelColor(label), info: INFO_PATH }).replace(/</g, '\\u003c');
+  const config = JSON.stringify({ label, color: labelColor(label), info: INFO_PATH, qr: QR_PATH }).replace(/</g, '\\u003c');
   return `<script data-edgeport-panel>(${PANEL})(${config})</script>`;
 }
 
@@ -58,6 +59,7 @@ transition:opacity 200ms var(--ease),transform 200ms var(--ease),visibility 0s}
 .hd{display:flex;align-items:center;gap:2px;padding:14px 10px 6px 18px}
 .ttl{flex:1;min-width:0;margin-right:6px}
 .ttl b{display:block;font-size:15px;font-weight:600;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ttl em{font-style:normal}
 .ttl span{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--sub);margin-top:1px}
 .ic{position:relative;display:grid;place-items:center;width:30px;height:30px;border-radius:10px;color:var(--faint);transition:background 150ms var(--ease),color 150ms var(--ease),transform 150ms var(--ease)}
 .ic::before{content:"";position:absolute;inset:-5px}
@@ -113,12 +115,48 @@ transform-origin:calc(100% - 28px) 100%;transition:opacity 200ms var(--ease),tra
 .toast[hidden]{display:block;visibility:hidden;opacity:0;transform:translateY(8px) scale(.94);pointer-events:none;transition:opacity 150ms var(--ease),transform 150ms var(--ease),visibility 0s 150ms}
 .toast p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
+.ic.on{background:var(--hover);color:hsl(var(--fg))}
+.cmp{flex-wrap:wrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%;padding:4px 0 2px}
+.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:26px;padding:0 4px 0 10px;border-radius:13px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 1px 2px hsl(0 0% 0%/.04);font-size:12.5px}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .dot{width:6px;height:6px}
+.chip button{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:var(--faint);flex:none}
+.chip button svg{width:11px;height:11px}
+@media (hover:hover){.chip button:hover{background:var(--hover);color:hsl(var(--fg))}}
+.pick{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;color:var(--faint);flex:none;margin-left:-8px;transition:color 150ms var(--ease),background 150ms var(--ease)}
+.pick svg{width:16px;height:16px}
+@media (hover:hover){.pick:hover{color:hsl(var(--fg));background:var(--hover)}}
+.errs{padding:2px 12px 8px 40px;display:flex;flex-direction:column;gap:6px}
+.errs pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--bad);white-space:pre-wrap;overflow-wrap:anywhere;max-height:7.5em;overflow:auto}
+.link{align-self:flex-start;font-size:12.5px;font-weight:500;color:hsl(var(--fg));padding:2px 0}
+@media (hover:hover){.link:hover{text-decoration:underline;text-underline-offset:3px;text-decoration-color:hsl(var(--fg)/.3)}}
+.qr{display:flex;flex-direction:column;align-items:center;gap:12px;padding:10px 18px 18px;text-align:center}
+.qr .code{width:184px;height:184px;padding:8px;border-radius:14px;background:#fff;box-shadow:0 0 0 1px var(--line)}
+.qr .code img{display:block;width:100%;height:100%;image-rendering:pixelated}
+.qr p{font-size:13px;color:var(--sub);max-width:28ch;text-wrap:balance}
+.qr .link{align-self:center}
+.hl{position:fixed;pointer-events:none;border-radius:4px;background:hsl(217 91% 60%/.12);box-shadow:0 0 0 1.5px hsl(217 91% 60%);transition:all 80ms linear;z-index:1}
+.hl[hidden]{display:none}
+.hl b{position:absolute;left:-1.5px;bottom:calc(100% + 4px);padding:2px 6px;border-radius:5px;background:hsl(217 91% 50%);color:#fff;font:500 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}
+.hl.below b{bottom:auto;top:calc(100% + 4px)}
+.pickbar{position:absolute;right:0;bottom:0;display:flex;align-items:center;gap:10px;height:34px;padding:0 6px 0 14px;border-radius:999px;background:hsl(var(--fg));color:var(--bg);box-shadow:var(--float);font-size:13px;font-weight:500;white-space:nowrap}
+.pickbar[hidden]{display:none}
+.pickbar button{height:24px;padding:0 10px;border-radius:12px;background:hsl(0 0% 50%/.25);font-size:12px}
 @media (prefers-reduced-motion:reduce){.card,.card[hidden],.pill,.chev,.toast,.toast[hidden],.ic,.send{transition:none}.dot.run::after{animation:none}}
 `;
 
 const PANEL = String.raw`function(cfg){
 if(window.__edgeportPanel)return;window.__edgeportPanel=1;
 var d=document,P='['+cfg.label+'] ',open=false,state={},CSS=__CSS__;
+// Page errors, caught from the start (this script runs in <head>).
+var errs=[],onErr=function(){};
+function addErr(t){t=String(t).split(location.origin).join('').slice(0,500);for(var k=0;k<errs.length;k++)if(errs[k].t===t){errs[k].n++;onErr();return}errs.push({t:t,n:1});if(errs.length>20)errs.shift();onErr()}
+function str(a){if(a&&a.stack)return String(a.stack).split('\n').slice(0,3).join('\n');if(typeof a==='object'){try{return JSON.stringify(a)}catch(e){}}return String(a)}
+addEventListener('error',function(e){var t=e.target;if(t&&t!==window&&t.tagName){var u=t.src||t.href;if(u)addErr('Failed to load '+String(u).replace(location.origin,''));return}
+  addErr(e.error?str(e.error):(e.message||'Error')+(e.filename?' ('+e.filename.replace(location.origin,'')+':'+e.lineno+')':''))},true);
+addEventListener('unhandledrejection',function(e){addErr('Unhandled rejection: '+str(e.reason))});
+var ce=console.error;console.error=function(){try{addErr([].map.call(arguments,str).join(' '))}catch(x){}return ce.apply(console,arguments)};
 try{open=localStorage.getItem('edgeport-panel')==='open'}catch(e){}
 
 // Tab title: keep the prefix even when the page changes its title.
@@ -155,16 +193,19 @@ var I={
   up:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M4 7l4-4 4 4"/></svg>',
   pr:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V6.5a2 2 0 00-2-2H7.5M9 3l-1.5 1.5L9 6"/></svg>',
   commit:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/></svg>',
+  qr:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2.5" y="2.5" width="4" height="4" rx="1"/><rect x="9.5" y="2.5" width="4" height="4" rx="1"/><rect x="2.5" y="9.5" width="4" height="4" rx="1"/><path d="M9.5 9.5h1.5v1.5M13.5 9.5v.01M12 12v1.5h1.5M9.5 13.5v.01" stroke-linecap="round"/></svg>',
+  target:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="5"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>',
+  back:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg>',
   check:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 };
 
 var host=d.createElement('div');host.setAttribute('data-edgeport-panel-host','');
 host.style.cssText='position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646';
 var root=host.attachShadow({mode:'open'});
-root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button></div>';
+root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button><div class="pickbar" hidden>Click an element<button type="button">Cancel</button></div><div class="hl" hidden><b></b></div></div>';
 var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
 try{seen=localStorage.getItem('edgeport-seen')||''}catch(e){}
-var draft='',sending=false,showAll=false;
+var draft='',sending=false,showAll=false,view='main',picked=null,withErrs=false,qrUrl='',picking=false;
 root.querySelector('.lb').textContent=cfg.label;
 
 // Follow the page's theme: a .dark class (common in Tailwind sites), else the system.
@@ -185,15 +226,21 @@ var KIND_COLOR={ok:'var(--ok)',run:'var(--warn)',bad:'var(--bad)',skip:'hsl(var(
 function render(){
   var s=state,i=s.info||{},ci=overall(i.checks),online=s.agentConnected!==false,keep={};
   [].forEach.call(card.querySelectorAll('details[data-k]'),function(el){keep[el.getAttribute('data-k')]=el.open});
-  dot.className='dot '+(online?ci:'');
-  pill.setAttribute('aria-label','Preview '+cfg.label+(ci?', checks '+KIND_LABEL[ci]:'')+(online?'':', agent offline'));
+  dot.className='dot '+(errs.length?'bad':online?ci:'');
+  pill.setAttribute('aria-label','Preview '+cfg.label+(ci?', checks '+KIND_LABEL[ci]:'')+(errs.length?', page errors':'')+(online?'':', agent offline'));
 
   var sub=online?'Live':'Agent offline';
   if(i.commit&&i.commit.dirty)sub+=' · uncommitted changes';
-  var h='<div class="hd"><div class="ttl"><b>'+esc(cfg.label)+'</b><span><i class="dot'+(online?' ok':'')+'"></i>'+sub+'</span></div>'+
+  var h='<div class="hd"><div class="ttl"><b>'+esc(cfg.label)+'</b><span><i class="dot'+(online?' ok':'')+'"></i><em>'+sub+' · <em class="vp">'+vp()+'</em></em></span></div>'+
+    '<button class="ic'+(view==='qr'?' on':'')+'" type="button" data-a="qr" aria-label="Open on your phone" title="Open on your phone" aria-pressed="'+(view==='qr')+'">'+I.qr+'</button>'+
     '<button class="ic" type="button" data-a="copy" aria-label="Copy link" title="Copy link">'+I.link+'</button>'+
     '<button class="ic" type="button" data-a="reload" aria-label="Reload" title="Reload">'+I.reload+'</button>'+
-    '<button class="ic x" type="button" aria-label="Close">'+I.x+'</button></div><div class="body"><div class="rows">';
+    '<button class="ic x" type="button" aria-label="Close">'+I.x+'</button></div><div class="body">';
+  if(view==='qr'){
+    h+='<div class="qr"><div class="code">'+(qrUrl?'<img alt="QR code for this page" src="'+esc(cfg.qr+'?u='+encodeURIComponent(qrUrl))+'">':'')+'</div><p>'+(s.canWrite?'Scan with your phone to open this page. It can message the agent too. The code works once, for 10 minutes.':'Scan with your phone to open this page.')+'</p><button class="link" type="button" data-a="back">Done</button></div></div>';
+    return paint(h,[]);
+  }
+  h+='<div class="rows">';
 
   if(i.pr){var st=i.pr.draft&&i.pr.state==='open'?'Draft':i.pr.state==='merged'?'Merged':i.pr.state==='closed'?'Closed':'Open';
     h+='<a class="row" href="'+esc(i.pr.url)+'" target="_blank" rel="noopener"><span class="gl">'+I.pr+'</span><span class="rt"><span class="t">'+esc(i.pr.title)+'</span><span class="s">#'+i.pr.number+' · <span class="'+(st==='Merged'?'ok':st==='Closed'?'bad':'')+'">'+st+'</span></span></span></a>'}
@@ -210,11 +257,16 @@ function render(){
     var inner='<span class="gl">'+I.commit+'</span><span class="rt"><span class="t">'+esc(c.subject||i.branch)+'</span><span class="s">'+bits.join(' · ')+'</span></span>';
     h+=i.repo&&c.sha?'<a class="row" href="https://github.com/'+esc(i.repo)+'/commit/'+esc(c.sha)+'" target="_blank" rel="noopener">'+inner+'</a>':'<div class="row">'+inner+'</div>'}
 
+  if(errs.length){var ne=errs.reduce(function(a,e){return a+e.n},0);
+    h+='<details data-k="errs"'+(keep.errs?' open':'')+'><summary class="row"><span class="gl"><span class="dot bad"></span></span><span class="rt"><span class="t">'+(ne===1?'1 error':ne+' errors')+' on this page</span><span class="s">'+esc(errs[errs.length-1].t.split('\n')[0])+'</span></span>'+I.chev+'</summary><div class="errs">';
+    errs.slice(-5).reverse().forEach(function(e){h+='<pre>'+esc(e.t)+(e.n>1?' ×'+e.n:'')+'</pre>'});
+    if(s.canWrite)h+='<button class="link" type="button" data-a="fix">Ask the agent to fix '+(ne===1?'it':'these')+'</button>';
+    h+='</div></details>'}
   if(!i.branch&&!i.pr)h+='<div class="empty">'+(online?'Waiting for the agent to report…':'No agent is connected. Start it next to your dev server.')+'</div>';
   h+='</div>';
 
   var msgs=(s.messages||[]).slice().reverse();
-  var thread=(s.messages||[]).map(function(m){return{text:m.text,at:m.at,me:false}}).concat((s.sent||[]).map(function(m){return{text:m.text,at:m.at,me:true,read:m.read}})).sort(function(a,b){return a.at<b.at?-1:1});
+  var thread=(s.messages||[]).map(function(m){return{text:m.text,at:m.at,me:false}}).concat((s.sent||[]).map(function(m){return{text:m.text,at:m.at,me:true,read:m.read,element:m.element,errors:m.errors}})).sort(function(a,b){return a.at<b.at?-1:1});
   if(thread.length||s.canWrite){
     h+='<div class="thread">';
     var shown=showAll?thread.slice(-15):thread.slice(-3);
@@ -224,8 +276,16 @@ function render(){
     h+='</div>'}
 
   h+='</div>';
-  if(s.canWrite)h+='<form class="cmp"><textarea rows="1" maxlength="2000" placeholder="Message the agent" aria-label="Message the agent"></textarea><button class="send" type="submit" aria-label="Send">'+I.up+'</button></form><div class="err" hidden></div>';
+  if(s.canWrite){h+='<form class="cmp">';
+    if(picked||withErrs&&errs.length){h+='<div class="chips">';
+      if(picked)h+='<span class="chip" title="'+esc(picked.selector)+'"><span>'+esc(picked.label)+'</span><button type="button" data-a="unpick" aria-label="Remove element">'+I.x+'</button></span>';
+      if(withErrs&&errs.length)h+='<span class="chip"><span class="dot bad"></span><span>'+(errs.length===1?'1 error':errs.length+' errors')+'</span><button type="button" data-a="unerr" aria-label="Remove errors">'+I.x+'</button></span>';
+      h+='</div>'}
+    h+='<button class="pick" type="button" data-a="pick" aria-label="Point at an element" title="Point at an element">'+I.target+'</button><textarea rows="1" maxlength="2000" placeholder="Message the agent" aria-label="Message the agent"></textarea><button class="send" type="submit" aria-label="Send">'+I.up+'</button></form><div class="err" hidden></div>'}
   else if(s.info)h+='<div class="hint">To message the agent from this browser, run <code>edgeport pair</code> next to it.</div>';
+  paint(h,msgs);
+}
+function paint(h,msgs){
   var body=card.querySelector('.body'),top=body?body.scrollTop:0,atEnd=body?body.scrollHeight-body.clientHeight-body.scrollTop<8:true,ae=root.activeElement,fk=ae&&ae.closest&&ae.closest('[data-k],[data-a]'),fsel=fk?(fk.hasAttribute('data-a')?'[data-a="'+fk.getAttribute('data-a')+'"]':'[data-k="'+fk.getAttribute('data-k')+'"] summary'):null;
   // Don't swap the DOM under someone typing (IME composition would break).
   if(root.activeElement&&root.activeElement.tagName==='TEXTAREA'&&draft)return;
@@ -237,11 +297,62 @@ function render(){
   if(fsel){var nf=card.querySelector(fsel);nf&&nf.focus()}
   unread(msgs);
   card.querySelector('.x').onclick=function(){toggle(false);pill.focus()};
-  var more=card.querySelector('[data-a=more]');if(more)more.onclick=function(){showAll=true;render()};
+  on('more',function(){showAll=true;render()});
+  on('qr',function(){if(view==='qr'){view='main';return render()}view='qr';qrUrl='';render();makeQr()});
+  on('back',function(){view='main';render()});
+  on('pick',startPick);
+  on('unpick',function(){picked=null;render();focusInput()});
+  on('unerr',function(){withErrs=false;render();focusInput()});
+  on('fix',function(){withErrs=true;if(!draft.trim())draft=errs.length===1?'Fix this error':'Fix these errors';render();focusInput()});
   [].forEach.call(card.querySelectorAll('.msg p'),function(p){if(p.scrollHeight>p.clientHeight+2){p.style.cursor='pointer';p.title='Show all';p.onclick=function(){p.parentNode.classList.add('full');p.style.cursor='';p.title=''}}});
   card.querySelector('[data-a=copy]').onclick=function(){var b=this;(navigator.clipboard?navigator.clipboard.writeText(location.href):Promise.reject()).then(function(){b.innerHTML=I.check;setTimeout(function(){b.innerHTML=I.link},1400)}).catch(function(){})};
   card.querySelector('[data-a=reload]').onclick=function(){location.reload()};
 }
+function on(a,f){var el=card.querySelector('[data-a='+a+']');if(el)el.onclick=f}
+function focusInput(){var t=card.querySelector('textarea');if(t){t.focus();t.setSelectionRange(t.value.length,t.value.length)}}
+function vp(){return innerWidth+'×'+innerHeight}
+addEventListener('resize',function(){var el=card.querySelector('.vp');if(el)el.textContent=vp()});
+onErr=function(){if(!open){dot.className='dot bad';return}if(!(root.activeElement&&root.activeElement.tagName==='TEXTAREA'))render()};
+
+// QR code: this page's URL, or (paired) a one-time link that pairs the phone and lands here.
+function makeQr(){
+  var path=location.pathname+location.search;if((location.origin+path).length>100)path='/';
+  var done=function(u){qrUrl=u;if(view==='qr')render()};
+  if(!state.canWrite)return done(location.origin+path);
+  fetch(cfg.info,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-edgeport-panel':'1'},body:JSON.stringify({pair:true,next:path})})
+    .then(function(r){return r.json()}).then(function(j){done(j&&j.url||location.origin+path)}).catch(function(){done(location.origin+path)});
+}
+
+// Element picker: hover (or tap) to highlight, click to attach it to the message.
+var hl=root.querySelector('.hl'),pickbar=root.querySelector('.pickbar'),hover=null;
+function describe(el){
+  function part(e){var t=e.tagName.toLowerCase();if(e.id&&!/\d{3,}/.test(e.id))return t+'#'+window.CSS.escape(e.id);
+    var cls=[].filter.call(e.classList,function(c){return!/[:\[\]\/]|^\d/.test(c)&&c.length<32}).slice(0,2);var p=t+cls.map(function(c){return'.'+window.CSS.escape(c)}).join('');
+    var par=e.parentElement;if(par){var same=[].filter.call(par.children,function(c){return c.tagName===e.tagName});if(same.length>1)p+=':nth-of-type('+(same.indexOf(e)+1)+')'}return p}
+  var parts=[],e=el;while(e&&e!==d.body&&e!==d.documentElement&&parts.length<5){var p=part(e);parts.unshift(p);if(p.indexOf('#')>0)break;e=e.parentElement}
+  var text=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||'').trim().replace(/\s+/g,' ').slice(0,120);
+  var tag=(el.outerHTML.match(/^<[^>]*>/)||[''])[0].slice(0,300);
+  var label=el.tagName.toLowerCase()+(text?' “'+(text.length>28?text.slice(0,27)+'…':text)+'”':el.classList[0]?'.'+el.classList[0]:'');
+  return{selector:parts.join(' > '),text:text,html:tag,label:label};
+}
+function target(e){var t=e.composedPath?e.composedPath()[0]:e.target;if(!t||t.nodeType!==1||e.composedPath().indexOf(host)>=0)return null;return t}
+function show(el){hover=el;if(!el){hl.hidden=true;return}var r=el.getBoundingClientRect();hl.hidden=false;
+  hl.style.cssText='left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px';hl.classList.toggle('below',r.top<28);
+  hl.querySelector('b').textContent=el.tagName.toLowerCase()+(el.classList[0]?'.'+el.classList[0]:'')+'  '+Math.round(r.width)+'×'+Math.round(r.height)}
+function onMove(e){var t=target(e);if(t)show(t)}
+function block(e){if(e.composedPath().indexOf(host)>=0)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+  if(e.type==='pointerdown'){var t=target(e);if(t)show(t)}
+  if(e.type==='click'){var el=target(e)||hover;if(el){picked=describe(el);endPick(true)}}}
+var EVENTS=['pointerdown','mousedown','pointerup','mouseup','click','contextmenu','auxclick'];
+function startPick(){if(picking)return;picking=true;toggle(false);pill.hidden=true;pickbar.hidden=false;
+  d.addEventListener('pointermove',onMove,true);EVENTS.forEach(function(t){d.addEventListener(t,block,{capture:true,passive:false})});d.documentElement.style.cursor='crosshair'}
+function endPick(ok){if(!picking)return;picking=false;hl.hidden=true;pickbar.hidden=true;pill.hidden=false;hover=null;
+  d.removeEventListener('pointermove',onMove,true);
+  // Let the click that picked finish before listening for clicks outside the card again.
+  setTimeout(function(){EVENTS.forEach(function(t){d.removeEventListener(t,block,{capture:true,passive:false})})},0);
+  d.documentElement.style.cursor='';toggle(true);focusInput()}
+pickbar.querySelector('button').onclick=function(){endPick(false)};
+
 function unread(msgs){
   var latest=msgs[0];
   if(open){if(latest){seen=latest.at;try{localStorage.setItem('edgeport-seen',seen)}catch(e){}}badgeEl.hidden=true;return}
@@ -250,24 +361,26 @@ function unread(msgs){
   if(n&&latest&&latest.at!==toast.getAttribute('data-at')){toast.setAttribute('data-at',latest.at);toast.querySelector('p').textContent=latest.text;toast.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.hidden=true},6000)}
 }
 toast.onclick=function(){toast.hidden=true;toggle(true)};
-function msgHtml(m){return'<div class="msg'+(m.me?' me':'')+'"><p>'+esc(m.text)+'</p><time>'+(m.me?(m.read?'Read':'Sent')+' · ':'')+ago(m.at)+'</time></div>'}
+function msgHtml(m){var extra=m.element?' · '+esc(m.element.split(' > ').pop()):'';if(m.errors)extra+=' · '+(m.errors===1?'1 error':m.errors+' errors');
+  return'<div class="msg'+(m.me?' me':'')+'"><p>'+esc(m.text)+'</p><time>'+(m.me?(m.read?'Read':'Sent')+' · ':'')+ago(m.at)+extra+'</time></div>'}
 function wireComposer(){
   var f=card.querySelector('.cmp');if(!f)return;var ta=f.querySelector('textarea'),err=card.querySelector('.err');
   function fit(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,110)+'px';f.classList.toggle('empty-draft',!ta.value.trim())}
   ta.addEventListener('input',function(){draft=ta.value;fit()});
   ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();f.requestSubmit()}});
   f.addEventListener('submit',function(e){e.preventDefault();var text=ta.value.trim();if(!text||sending)return;sending=true;f.classList.add('busy');
-    fetch(cfg.info,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-edgeport-panel':'1'},body:JSON.stringify({text:text})})
-      .then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||('error '+r.status));draft='';ta.value='';fit();err.hidden=true;poll()})})
+    fetch(cfg.info,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-edgeport-panel':'1'},body:JSON.stringify({text:text,context:{page:location.pathname+location.search+location.hash,viewport:vp(),element:picked||undefined,errors:withErrs?errs.map(function(e){return e.t}):undefined}})})
+      .then(function(r){return r.json().catch(function(){return{}}).then(function(j){if(!r.ok)throw new Error(j.error||('error '+r.status));draft='';ta.value='';picked=null;withErrs=false;err.hidden=true;ta.blur();render();poll()})})
       .catch(function(x){err.textContent=x.message;err.hidden=false})
       .then(function(){sending=false;f.classList.remove('busy')})});
   ta.value=draft;fit();
 }
 
-function toggle(v){open=v;card.hidden=!v;if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
+function toggle(v){open=v;card.hidden=!v;if(!v)view='main';if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
 pill.onclick=function(){toggle(!open)};
 root.addEventListener('keydown',function(e){if(e.key==='Escape'&&open){toggle(false);pill.focus()}});
-d.addEventListener('pointerdown',function(e){if(open&&e.composedPath().indexOf(host)<0)toggle(false)});
+d.addEventListener('keydown',function(e){if(picking&&e.key==='Escape'){e.preventDefault();endPick(false)}else if(e.altKey&&e.code==='Period'&&!e.metaKey&&!e.ctrlKey){e.preventDefault();toggle(!open);if(open)focusInput()}},true);
+d.addEventListener('pointerdown',function(e){if(open&&!picking&&e.composedPath().indexOf(host)<0)toggle(false)});
 
 var timer;
 function poll(){clearTimeout(timer);if(d.visibilityState!=='hidden'){fetch(cfg.info,{cache:'no-store',credentials:'same-origin'}).then(function(r){return r.ok?r.json():null}).then(function(j){if(j){state=j;render()}}).catch(function(){})}timer=setTimeout(poll,open?10000:30000)}

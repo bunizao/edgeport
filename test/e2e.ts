@@ -106,6 +106,18 @@ check('sent messages shown only to the paired browser', shown.canWrite && shown.
 const inbox1 = await agentPost({ inbox: {} });
 const inbox2 = await agentPost({ inbox: {} });
 check('agent reads the inbox once', inbox1.messages?.[0]?.text === 'make the header blue' && inbox2.messages?.length === 0, { inbox1, inbox2 });
+const panelJson = (body: object) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: EDGE, 'x-edgeport-panel': '1' }, body: JSON.stringify(body) });
+await panelJson({ text: 'this one', context: { page: '/page', viewport: '390×844', element: { selector: 'a.cta', text: 'Go' }, errors: ['TypeError: x'], evil: 'dropped' } });
+const inbox3 = (await agentPost({ inbox: {} })) as { messages?: { context?: Record<string, unknown> }[] };
+check('message carries cleaned page context', JSON.stringify(inbox3.messages?.[0]?.context) === JSON.stringify({ page: '/page', viewport: '390×844', element: { selector: 'a.cta', text: 'Go' }, errors: ['TypeError: x'] }), inbox3);
+const phone = (await (await panelJson({ pair: true, next: '/page' })).json()) as { url?: string };
+const phoneRedeem = await fetch(phone.url!.replace(/^https?:\/\/[^/]+/, EDGE), { redirect: 'manual' });
+check('paired browser can pair a phone that lands on the same page', phoneRedeem.status === 303 && phoneRedeem.headers.get('location') === '/page' && /__edgeport_pair=/.test(phoneRedeem.headers.get('set-cookie') ?? ''), phoneRedeem.headers.get('location'));
+const unpairedPhone = await fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', origin: EDGE, 'x-edgeport-panel': '1' }, body: JSON.stringify({ pair: true }) });
+check('unpaired browser cannot mint pairing links', unpairedPhone.status === 403, unpairedPhone.status);
+const qrOk = await fetch(`${EDGE}/_edgeport/qr?u=${encodeURIComponent(`${EDGE}/page`)}`);
+const qrBad = await fetch(`${EDGE}/_edgeport/qr?u=${encodeURIComponent('https://evil.example/')}`);
+check('QR codes only for URLs on this preview', qrOk.ok && (qrOk.headers.get('content-type') ?? '').includes('svg') && qrBad.status === 400, [qrOk.status, qrBad.status]);
 
 agent.stop();
 await Bun.sleep(500);

@@ -50,3 +50,33 @@ test('panel text drops control and bidi characters', async () => {
   expect(cleanText('line\nbreak')).toBe('line\nbreak');
   expect(cleanText('x'.repeat(3000)).length).toBe(2000);
 });
+
+test('panel context keeps only known, bounded fields', async () => {
+  const { cleanContext } = await import('../src/worker-text');
+  expect(cleanContext(null)).toBeUndefined();
+  expect(cleanContext({ page: 'https://evil.example/', viewport: '1e9×1', other: 1 })).toBeUndefined();
+  const c = cleanContext({ page: '/blog?x=1', viewport: '390×844', element: { selector: 'a.cta', text: 'Go', html: '<a>', extra: 1 }, errors: ['a', '', 'b', 'c', 'd', 'e', 'f'] });
+  expect(c).toEqual({ page: '/blog?x=1', viewport: '390×844', element: { selector: 'a.cta', text: 'Go', html: '<a>' }, errors: ['a', 'b', 'c', 'd', 'e'] });
+  expect(cleanContext({ element: { selector: 'x'.repeat(1000) } })?.element?.selector.length).toBe(300);
+});
+
+test('pairing redirects stay on this host', async () => {
+  const { safeNext } = await import('../src/worker-text');
+  expect(safeNext('/blog/post?x=1')).toBe('/blog/post?x=1');
+  for (const bad of [null, '', '//evil.example', '/\\evil.example', 'https://evil.example', 'javascript:alert(1)', '/a b']) expect(safeNext(bad)).toBe('/');
+});
+
+test('QR matrix has the right size and finder patterns', async () => {
+  const { qrMatrix, qrSvg } = await import('../src/qr');
+  expect(qrMatrix('hi').length).toBe(21);
+  expect(qrMatrix('https://feature-x-dev.example.com/').length).toBe(29);
+  const m = qrMatrix('x'.repeat(200));
+  expect(m.length).toBe(57);
+  for (const [x, y] of [[0, 0], [m.length - 7, 0], [0, m.length - 7]] as [number, number][]) {
+    expect(m[y]![x]).toBe(true);
+    expect(m[y + 1]![x + 1]).toBe(false);
+    expect(m[y + 3]![x + 3]).toBe(true);
+  }
+  expect(() => qrMatrix('x'.repeat(300))).toThrow();
+  expect(qrSvg('hi')).toStartWith('<svg');
+});

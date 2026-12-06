@@ -166,12 +166,18 @@ if (command === 'say' || command === 'pair' || command === 'inbox') {
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }).catch((error: Error) => fail(`${target}: ${error.message}`));
-  const result = (await response.json().catch(() => ({}))) as { ok?: boolean; url?: string; messages?: { text: string; at: string; from: string }[]; error?: string };
+  const result = (await response.json().catch(() => ({}))) as { ok?: boolean; url?: string; messages?: { text: string; at: string; from: string; context?: { page?: string; viewport?: string; element?: { selector: string; text?: string; html?: string }; errors?: string[] } }[]; error?: string };
   const ok = response.ok && result.ok !== false;
   if (json) process.stdout.write(`${JSON.stringify({ ...result, ok, edge: target })}\n`);
   else if (!ok) process.stderr.write(`edgeport: ${target} answered ${response.status}${result.error ? `: ${result.error}` : ''}\n`);
   else if (command === 'pair') process.stdout.write(`Open this once, within 10 minutes, in the browser you want to message the agent from:\n${result.url}\n`);
-  else if (command === 'inbox') for (const m of result.messages ?? []) process.stdout.write(`[${m.at}] ${m.from}: ${m.text}\n`);
+  else if (command === 'inbox')
+    for (const m of result.messages ?? []) {
+      const c = m.context;
+      process.stdout.write(`[${m.at}] ${m.from}${c?.page ? ` on ${c.page}` : ''}${c?.viewport ? ` (${c.viewport})` : ''}: ${m.text}\n`);
+      if (c?.element) process.stdout.write(`  element: ${c.element.selector}${c.element.text ? ` "${c.element.text}"` : ''}\n${c.element.html ? `  html: ${c.element.html}\n` : ''}`);
+      for (const e of c?.errors ?? []) process.stdout.write(`  error: ${e}\n`);
+    }
   process.exit(ok ? 0 : 1);
 }
 

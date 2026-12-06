@@ -7,10 +7,12 @@
 // frame by frame.
 
 import { DurableObject } from 'cloudflare:workers';
-import { cleanText } from './worker-text';
+import { type PanelContext, cleanContext, cleanText, safeNext } from './worker-text';
+import { qrSvg } from './qr';
 import {
   AGENT_PATH,
   INFO_PATH,
+  QR_PATH,
   type AgentInfo,
   EDGEPORT_VERSION,
   EDGE_HEADER,
@@ -106,6 +108,7 @@ interface InboxMessage {
   at: string;
   from: string;
   read: boolean;
+  context?: PanelContext;
 }
 
 interface ClientAttachment {
@@ -137,6 +140,7 @@ export class Relay extends DurableObject<Env> {
     }
     if (url.pathname === INFO_PATH) return request.method === 'POST' ? this.postFromPanel(request, url) : this.panelInfo(request, url);
     if (url.pathname === PAIR_PATH) return this.redeemPair(url);
+    if (url.pathname === QR_PATH) return this.qr(url);
 
     const agent = this.agent();
     if (!agent) return offline();
@@ -208,12 +212,23 @@ export class Relay extends DurableObject<Env> {
         const unread = inbox.filter((m) => !m.read);
         if (unread.length || Date.now() >= deadline) {
           if (unread.length) await this.ctx.storage.put('inbox', inbox.map((m) => ({ ...m, read: true })));
-          return Response.json({ ok: true, messages: unread.map(({ text, at, from }) => ({ text, at, from })) }, { headers });
+          return Response.json({ ok: true, messages: unread.map(({ text, at, from, context }) => ({ text, at, from, ...(context ? { context } : {}) })) }, { headers });
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
     return Response.json({ ok: false, error: 'expected say, pair or inbox' }, { status: 400, headers });
+  }
+
+  /** A QR code for a URL on this preview, so a phone can open it. */
+  private qr(url: URL): Response {
+    const target = url.searchParams.get('u') ?? '';
+    let ok = false;
+    try {
+      ok = new URL(target).origin === url.origin;
+    } catch {}
+    if (!ok || target.length > 213) return new Response('not a URL on this preview\n', { status: 400, headers: { [EDGE_HEADER]: EDGEPORT_VERSION } });
+    return new Response(qrSvg(target), { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'private, max-age=600', 'referrer-policy': 'no-referrer', [EDGE_HEADER]: EDGEPORT_VERSION } });
   }
 
   /** Opening a pairing link: one use, ten minutes, then this browser may message the agent. */
@@ -231,7 +246,7 @@ export class Relay extends DurableObject<Env> {
     }
     return new Response(null, {
       status: 303,
-      headers: { location: '/', 'set-cookie': await pairCookie(secret, url.hostname), [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+      headers: { location: safeNext(url.searchParams.get('next')), 'set-cookie': await pairCookie(secret, url.hostname), [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
     });
   }
 
@@ -251,10 +266,20 @@ export class Relay extends DurableObject<Env> {
     this.recentWrites = this.recentWrites.filter((t) => now - t < 60_000);
     if (this.recentWrites.length >= 20) return Response.json({ ok: false, error: 'slow down' }, { status: 429, headers });
     this.recentWrites.push(now);
-    const body = (await request.json().catch(() => ({}))) as { text?: unknown };
+    const body = (await request.json().catch(() => ({}))) as { text?: unknown; context?: unknown; pair?: unknown; next?: unknown };
+    // A paired browser may hand pairing to another device it owns (the QR code
+    // for a phone): one use, ten minutes, like `edgeport pair`.
+    if (body.pair) {
+      const code = randomCode();
+      await this.ctx.storage.put(`pair:${code}`, Date.now() + PAIR_CODE_TTL_MS);
+      const next = safeNext(typeof body.next === 'string' ? body.next : null);
+      return Response.json({ ok: true, url: `${url.origin}${PAIR_PATH}?code=${code}&next=${encodeURIComponent(next)}` }, { headers });
+    }
     const text = typeof body.text === 'string' ? cleanText(body.text) : '';
     if (!text) return Response.json({ ok: false, error: 'empty message' }, { status: 400, headers });
-    const inbox = ((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []).concat({ text, at: new Date(now).toISOString(), from, read: false }).slice(-50);
+    const context = cleanContext(body.context);
+    const message: InboxMessage = { text, at: new Date(now).toISOString(), from, read: false, ...(context ? { context } : {}) };
+    const inbox = ((await this.ctx.storage.get<InboxMessage[]>('inbox')) ?? []).concat(message).slice(-50);
     await this.ctx.storage.put('inbox', inbox);
     return Response.json({ ok: true }, { headers });
   }
@@ -273,7 +298,7 @@ export class Relay extends DurableObject<Env> {
         info: info ?? {},
         messages: messages ?? [],
         // What the owner sent is shown back only to the owner.
-        sent: writer ? (inbox ?? []).map(({ text, at, read }) => ({ text, at, read })) : [],
+        sent: writer ? (inbox ?? []).map(({ text, at, read, context }) => ({ text, at, read, element: context?.element?.selector, errors: context?.errors?.length })) : [],
         canWrite: Boolean(writer),
       },
       { headers: { [EDGE_HEADER]: EDGEPORT_VERSION, 'cache-control': 'no-store' } },
