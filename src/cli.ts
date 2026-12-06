@@ -2,12 +2,12 @@
 import { parseArgs } from 'node:util';
 import { Agent } from './agent';
 import { doctor } from './doctor';
-import { loadEdgeportEnv } from './env-file';
+import { readEdgeConfig } from './env-file';
 import { AGENT_PATH, EDGEPORT_VERSION } from './protocol';
 import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 import { TOKEN_URL } from './cloudflare';
-import { defaultLabel, isWildcardEdge, resolveEdge } from './name';
+import { defaultLabel, resolveEdge } from './name';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
 over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
@@ -32,7 +32,7 @@ setup options:
   --first-load <on|off>  learned preloads and loading hint (default on)
   --panel <on|off>       preview panel, tab title prefix and favicon badge (default on)
   --name <worker>        Worker name (default edgeport)
-  --env-path <path>      where to store EDGEPORT_EDGE and EDGEPORT_SECRET (default .env.local)
+  --env-path <path>      read or write credentials in this file (default .env.local)
   --rotate-secret        generate a new secret even if the env file has one
   --dry-run              show what would change, change nothing
   needs CLOUDFLARE_API_TOKEN (edgeport setup without it prints a link that creates one),
@@ -51,7 +51,8 @@ common:
   --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
   -h, --help, -v, --version
 
-EDGEPORT_* variables are read from the environment, then .env.local and .env.
+Set both EDGEPORT_EDGE and EDGEPORT_SECRET in the environment or in one dotenv file.
+If only the secret is in the environment, pass a trusted --edge.
 The secret is never printed.
 `;
 
@@ -103,7 +104,6 @@ const fail = (message: string): never => {
 const toOrigin = (raw: string) => (/^\d+$/.test(raw) ? `http://127.0.0.1:${raw}` : raw);
 
 const envFile = values['env-path'] ?? '.env.local';
-loadEdgeportEnv();
 await prepareSockets();
 
 if (command === 'setup') {
@@ -136,11 +136,12 @@ if (command === 'setup') {
   process.exit(result.ok ? 0 : 1);
 }
 
+const config = readEdgeConfig({ edge: values.edge, envFile: values['env-path'] });
+
 if (command === 'doctor') {
-  const rawEdge = values.edge ?? process.env.EDGEPORT_EDGE;
   const result = await doctor({
-    edge: rawEdge && isWildcardEdge(rawEdge) ? await resolveEdge(rawEdge, { label: values.label, avoidTaken: false }) : rawEdge,
-    secret: process.env.EDGEPORT_SECRET,
+    edge: config.edge && await resolveEdge(config.edge, { label: values.label, avoidTaken: false }).catch((error: Error) => fail(error.message)),
+    secret: config.secret,
     origin: values.origin ? toOrigin(values.origin) : positionals[0] ? toOrigin(positionals[0]) : undefined,
   });
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -154,15 +155,16 @@ if (command === 'doctor') {
 }
 
 if (command === 'say' || command === 'pair' || command === 'inbox') {
-  const template = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
-  const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set');
-  const target = await resolveEdge(template, { label: values.label ?? (isWildcardEdge(template) ? defaultLabel() : undefined), avoidTaken: false });
+  const template = config.edge || fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+  const secret = config.secret || fail('EDGEPORT_SECRET is not set');
+  const target = await resolveEdge(template, { label: values.label, avoidTaken: false }).catch((error: Error) => fail(error.message));
   let payload: object;
   if (command === 'say') payload = { say: positionals.join(' ').trim() || fail('nothing to say: edgeport say "<message>"') };
   else if (command === 'pair') payload = { pair: true };
   else payload = { inbox: { wait: Number(values.wait ?? 0) } };
   const response = await fetch(new URL(AGENT_PATH, target), {
     method: 'POST',
+    redirect: 'error',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }).catch((error: Error) => fail(`${target}: ${error.message}`));
@@ -183,8 +185,8 @@ if (command === 'say' || command === 'pair' || command === 'inbox') {
 
 const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server');
 const origin = toOrigin(rawOrigin);
-const edgeTemplate = values.edge ?? process.env.EDGEPORT_EDGE ?? fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
-const secret = process.env.EDGEPORT_SECRET ?? fail('EDGEPORT_SECRET is not set: run edgeport setup, or set it in .env.local');
+const edgeTemplate = config.edge || fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
+const secret = config.secret || fail('EDGEPORT_SECRET is not set: run edgeport setup, or set it in .env.local');
 const edge = await resolveEdge(edgeTemplate, { label: values.label, secret }).catch((error: Error) => fail(error.message));
 if (json) process.stdout.write(`${JSON.stringify({ event: 'edge', url: edge, at: new Date().toISOString() })}\n`);
 

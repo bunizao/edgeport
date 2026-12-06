@@ -47,6 +47,8 @@ interface JwtClaims {
 
 const CLOCK_SKEW_S = 60;
 const KEYS_TTL_MS = 60 * 60 * 1000;
+export const ACCESS_COOKIE = 'CF_Authorization';
+export const ACCESS_ASSERTION = 'cf-access-jwt-assertion';
 
 export function accessConfig(env: { EDGEPORT_ACCESS_TEAM_DOMAIN?: string; EDGEPORT_ACCESS_AUD?: string }): AccessConfig | null {
   const teamDomain = env.EDGEPORT_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -63,13 +65,13 @@ export function accessConfig(env: { EDGEPORT_ACCESS_TEAM_DOMAIN?: string; EDGEPO
 
 /** Reads the token Access attaches: the header first, then the cookie. */
 export function accessToken(request: Request): string | undefined {
-  const header = request.headers.get('cf-access-jwt-assertion');
+  const header = request.headers.get(ACCESS_ASSERTION);
   if (header) return header;
   const cookie = request.headers.get('cookie');
   if (!cookie) return undefined;
   for (const part of cookie.split(';')) {
     const [name, ...rest] = part.trim().split('=');
-    if (name === 'CF_Authorization') return rest.join('=') || undefined;
+    if (name === ACCESS_COOKIE) return rest.join('=') || undefined;
   }
   return undefined;
 }

@@ -25,17 +25,20 @@ const isBun = typeof Bun !== 'undefined';
 type NodeWebSocketCtor = new (url: string, init: { headers?: Record<string, string>; protocols?: string[]; dispatcher?: unknown }) => WebSocket;
 let nodeWebSocket: NodeWebSocketCtor | undefined;
 let nodeProxyDispatcher: unknown;
+let nodeDirectDispatcher: unknown;
 
 /** Must be awaited once before openSocket on Node. A no-op on Bun. */
 export async function prepareSockets(): Promise<void> {
   if (isBun || nodeWebSocket) return;
   const undici = (await import('undici')) as unknown as {
+    Agent: new () => unknown;
     WebSocket: NodeWebSocketCtor;
     EnvHttpProxyAgent: new () => unknown;
     setGlobalDispatcher: (dispatcher: unknown) => void;
   };
   nodeWebSocket = undici.WebSocket;
   nodeProxyDispatcher = new undici.EnvHttpProxyAgent();
+  nodeDirectDispatcher = new undici.Agent();
   // Node's fetch ignores HTTPS_PROXY by default; setup and doctor need it.
   if (process.env.HTTPS_PROXY ?? process.env.https_proxy) undici.setGlobalDispatcher(nodeProxyDispatcher);
 }
@@ -74,7 +77,7 @@ export function openSocket(url: string, options: OpenOptions = {}): SocketLike {
     ws = new nodeWebSocket(url, {
       headers: options.headers,
       protocols: options.protocols,
-      dispatcher: proxy ? nodeProxyDispatcher : undefined,
+      dispatcher: proxy ? nodeProxyDispatcher : nodeDirectDispatcher,
     });
   }
   ws.binaryType = 'arraybuffer';

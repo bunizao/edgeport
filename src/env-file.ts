@@ -65,16 +65,23 @@ export function ensureGitIgnored(file: string): 'already-ignored' | 'added-to-gi
   }
 }
 
-/** Loads EDGEPORT_* keys from the usual dotenv files into process.env, without overriding. */
-export function loadEdgeportEnv(cwd = process.cwd()): string[] {
-  const loaded: string[] = [];
-  for (const name of ['.env.local', '.env']) {
-    const values = readEnvFile(path.join(cwd, name));
-    for (const [key, value] of Object.entries(values)) {
-      if (!key.startsWith('EDGEPORT_') || process.env[key] !== undefined) continue;
-      process.env[key] = value;
-      loaded.push(`${key} (${name})`);
+/** A secret inherited from the environment needs an equally trusted destination. */
+export function readEdgeConfig(options: {
+  edge?: string;
+  envFile?: string;
+  env?: NodeJS.ProcessEnv;
+}): { edge?: string; secret?: string } {
+  const env = options.env ?? process.env;
+  const edge = options.edge ?? env.EDGEPORT_EDGE;
+  if (env.EDGEPORT_SECRET !== undefined) return { edge, secret: env.EDGEPORT_SECRET };
+
+  const files = options.envFile ? [options.envFile] : ['.env.local', '.env'];
+  for (const file of files) {
+    const values = readEnvFile(file);
+    if (edge && !values.EDGEPORT_SECRET) continue;
+    if (values.EDGEPORT_EDGE || values.EDGEPORT_SECRET) {
+      return { edge: edge ?? values.EDGEPORT_EDGE, secret: values.EDGEPORT_SECRET };
     }
   }
-  return loaded;
+  return { edge };
 }

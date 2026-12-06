@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Frame, decode, encode, json, sendableCloseCode, text } from '../src/protocol';
 import { proxyFor } from '../src/socket';
+import { originSocketUrl } from '../src/agent';
 
 describe('frames', () => {
   test('round-trip binary, text and JSON payloads', () => {
@@ -79,4 +80,11 @@ test('QR matrix has the right size and finder patterns', async () => {
   }
   expect(() => qrMatrix('x'.repeat(300))).toThrow();
   expect(qrSvg('hi')).toStartWith('<svg');
+
+test('WebSocket paths stay on the configured origin', () => {
+  const origin = new URL('https://origin.example.invalid:8443/base');
+  expect(originSocketUrl(origin, '/hmr?file=a%2Fb').href).toBe('wss://origin.example.invalid:8443/hmr?file=a%2Fb');
+  for (const path of ['relative', '//', '/\\invalid', '/path#fragment', '/path\t']) {
+    expect(() => originSocketUrl(origin, path)).toThrow('invalid origin WebSocket path');
+  }
 });

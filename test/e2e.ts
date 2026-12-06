@@ -32,9 +32,13 @@ const check = (name: string, ok: boolean, detail?: unknown) => {
   if (!ok) failed++;
 };
 
-const hello = await (await fetch(`${EDGE}/hello?x=1`)).json() as any;
+const appCookie = 'app=kept; __edgeport_pair=test; CF_Authorization=test';
+const hello = await (await fetch(`${EDGE}/hello?x=1`, { headers: {
+  cookie: appCookie, 'cf-access-jwt-assertion': 'edge-only', 'cf-access-client-secret': 'edge-only', authorization: 'Bearer app-only',
+} })).json() as any;
 check('host header rewritten', hello.host === 'localhost:4321', hello);
 check('query kept', hello.query === '?x=1', hello);
+check('only app credentials reach the HTTP origin', hello.cookie === 'app=kept' && !hello.access && !hello.accessClient && hello.authorization === 'Bearer app-only');
 
 const cookies = await fetch(`${EDGE}/cookies`);
 check('multiple set-cookie kept', cookies.headers.getSetCookie().length === 2, cookies.headers.getSetCookie());
@@ -66,7 +70,8 @@ check('204 without body', empty.status === 204);
 const missing = await fetch(`${EDGE}/nope`);
 check('404 passes through', missing.status === 404);
 
-const ws = new WebSocket(`${EDGE.replace('http', 'ws')}/ws`, ['vite-hmr']);
+const wsOptions = { headers: { cookie: appCookie }, protocols: ['vite-hmr'] };
+const ws = new WebSocket(`${EDGE.replace('http', 'ws')}/ws?check-cookies`, wsOptions as unknown as string[]);
 const wsResult = await new Promise<string>((resolve) => {
   ws.onopen = () => ws.send('ping');
   ws.onmessage = (e) => resolve(`${ws.protocol}|${e.data}`);

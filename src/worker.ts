@@ -33,8 +33,8 @@ import {
 } from './protocol';
 import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
-import { PAIR_CODE_TTL_MS, PAIR_PATH, accessIdentity, isPaired, pairCookie, randomCode, sameOriginWrite } from './pairing';
-import { AccessVerifier, accessConfig, forbidden } from './access';
+import { PAIR_CODE_TTL_MS, PAIR_COOKIE, PAIR_PATH, accessIdentity, isPaired, pairCookie, randomCode, sameOriginWrite } from './pairing';
+import { ACCESS_ASSERTION, ACCESS_COOKIE, AccessVerifier, accessConfig, forbidden } from './access';
 
 export interface Env {
   EDGEPORT: DurableObjectNamespace<Relay>;
@@ -54,6 +54,8 @@ const RESPONSE_TIMEOUT_MS = 100_000;
 
 /** Identity headers the edge sets after Access verification; never trusted from clients. */
 const IDENTITY_HEADERS = ['x-edgeport-access-email', 'x-edgeport-access-sub', 'x-edgeport-access-common-name'];
+const ACCESS_HEADERS = new Set([ACCESS_ASSERTION, 'cf-access-client-id', 'cf-access-client-secret']);
+const EDGE_COOKIES = new Set([PAIR_COOKIE.toLowerCase(), ACCESS_COOKIE.toLowerCase()]);
 
 let verifier: { key: string; instance: AccessVerifier } | undefined;
 
@@ -505,7 +507,9 @@ export class Relay extends DurableObject<Env> {
 
     const headers = new Headers();
     for (const [name, value] of response.headers) {
-      if (!HOP_BY_HOP.has(name.toLowerCase())) headers.append(name, value);
+      const lower = name.toLowerCase();
+      if (HOP_BY_HOP.has(lower) || (lower === 'set-cookie' && edgeCookie(value))) continue;
+      headers.append(name, value);
     }
     const bodyless = request.method === 'HEAD' || response.status === 204 || response.status === 304;
     if (bodyless) void readable.cancel().catch(() => {});
@@ -584,11 +588,16 @@ function forwardable(headers: Headers, socket = false): HeaderList {
   const list: HeaderList = [];
   headers.forEach((value, name) => {
     const lower = name.toLowerCase();
-    if (HOP_BY_HOP.has(lower)) return;
+    if (HOP_BY_HOP.has(lower) || ACCESS_HEADERS.has(lower)) return;
     if (socket && lower.startsWith('sec-websocket-')) return;
-    list.push([name, value]);
+    const forwarded = lower === 'cookie' ? value.split(';').map((part) => part.trim()).filter((part) => !edgeCookie(part)).join('; ') : value;
+    if (lower !== 'cookie' || forwarded) list.push([name, forwarded]);
   });
   return list;
+}
+
+function edgeCookie(value: string): boolean {
+  return EDGE_COOKIES.has(value.split('=', 1)[0]!.trim().toLowerCase());
 }
 
 async function sameSecret(a: string, b: string): Promise<boolean> {

@@ -49,6 +49,19 @@ const INFO_INTERVAL_MS = 30_000;
 const PING_INTERVAL_MS = 20_000;
 const HIGH_WATER = 4 * 1024 * 1024;
 
+export function originSocketUrl(origin: URL, target: string): URL {
+  const query = target.indexOf('?');
+  const pathname = query < 0 ? target : target.slice(0, query);
+  if (!pathname.startsWith('/') || pathname.startsWith('//') || pathname.includes('\\') || target.includes('#') || /[\u0000-\u0020\u007f]/.test(target)) {
+    throw new Error('invalid origin WebSocket path');
+  }
+  const url = new URL(origin.origin);
+  url.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.pathname = pathname;
+  url.search = query < 0 ? '' : target.slice(query);
+  return url;
+}
+
 export class Agent {
   private socket?: SocketLike;
   private stopped = false;
@@ -157,6 +170,7 @@ export class Agent {
     try {
       const response = await fetch(new URL(AGENT_PATH, this.edge), {
         method: 'POST',
+        redirect: 'error',
         headers: { authorization: `Bearer ${this.options.secret}`, 'content-type': 'application/json' },
         body: JSON.stringify({ pair: true }),
       });
@@ -318,9 +332,6 @@ export class Agent {
   }
 
   private openOriginSocket(id: number, open: SocketOpen): void {
-    const url = new URL(open.path, this.origin);
-    url.protocol = this.origin.protocol === 'https:' ? 'wss:' : 'ws:';
-
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(this.originHeaders(open.headers))) {
       headers[name] = Array.isArray(value) ? value.join(', ') : value;
@@ -328,6 +339,7 @@ export class Agent {
 
     let socket: SocketLike;
     try {
+      const url = originSocketUrl(this.origin, open.path);
       socket = openSocket(url.toString(), { headers, protocols: open.protocols, direct: true });
     } catch (error) {
       this.send(encode(Frame.Abort, id, error instanceof Error ? error.message : String(error)));

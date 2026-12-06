@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import pkg from '../package.json';
 import { doctor } from '../src/doctor';
-import { readEnvFile } from '../src/env-file';
+import { readEdgeConfig, readEnvFile } from '../src/env-file';
 import { EDGEPORT_VERSION } from '../src/protocol';
 import { fillEdge, resolveEdge, slug } from '../src/name';
 import { matchesPattern, setup, type SetupOptions } from '../src/setup';
@@ -201,6 +201,24 @@ describe('setup', () => {
     expect(cf.calls.filter((c) => c.method !== 'GET')).toEqual([]);
     expect(readEnvFile(envFile)).toEqual({});
   });
+});
+
+test('an inherited secret is never paired with a dotenv destination', () => {
+  writeFileSync(envFile, 'EDGEPORT_EDGE=https://dotenv.example.invalid\nEDGEPORT_SECRET=dotenv-test-value\n');
+  const env = { EDGEPORT_SECRET: 'process-test-value' };
+  expect(readEdgeConfig({ envFile, env })).toEqual({ secret: 'process-test-value', edge: undefined });
+  expect(readEdgeConfig({ envFile, env, edge: 'https://trusted.example.invalid' })).toEqual({
+    secret: 'process-test-value', edge: 'https://trusted.example.invalid',
+  });
+  expect(readEdgeConfig({ envFile, env: {} })).toEqual({
+    secret: 'dotenv-test-value', edge: 'https://dotenv.example.invalid',
+  });
+});
+
+test('edge URLs require TLS outside loopback', async () => {
+  await expect(resolveEdge('http://preview.example.invalid')).rejects.toThrow('must use HTTPS');
+  await expect(resolveEdge('https://user:pass@preview.example.invalid')).rejects.toThrow('must not contain credentials');
+  expect(await resolveEdge('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787');
 });
 
 describe('doctor', () => {

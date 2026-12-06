@@ -51,7 +51,22 @@ export function fillEdge(edge: string, label: string): string {
 }
 
 export async function resolveEdge(edge: string, options: ResolveOptions = {}): Promise<string> {
-  if (!isWildcardEdge(edge)) return edge;
+  let url: URL;
+  try {
+    url = new URL(edge);
+  } catch {
+    throw new Error('EDGEPORT_EDGE must be a valid URL');
+  }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.username || url.password || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))) {
+    throw new Error('EDGEPORT_EDGE must use HTTPS (HTTP is allowed on loopback) and must not contain credentials');
+  }
+  if (!isWildcardEdge(url.hostname)) return url.origin;
+  const [firstLabel, ...rest] = url.hostname.split('.');
+  if (!firstLabel?.includes('*') || url.hostname.split('*').length !== 2 || rest.length === 0) {
+    throw new Error('put a single * in the first label of EDGEPORT_EDGE');
+  }
+  edge = url.origin;
   const fetcher = options.fetcher ?? fetch;
   const label = options.label ?? defaultLabel(options.cwd);
   const first = fillEdge(edge, label);

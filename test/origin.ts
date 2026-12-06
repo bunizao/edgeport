@@ -6,18 +6,26 @@ export function startOrigin(port = 0) {
     fetch(req, server) {
       const url = new URL(req.url);
       if (url.pathname === '/ws') {
+        if (url.searchParams.has('check-cookies') && req.headers.get('cookie') !== 'app=kept') {
+          return new Response('unexpected WebSocket cookies', { status: 400 });
+        }
         const protocol = req.headers.get('sec-websocket-protocol')?.split(',')[0]?.trim();
         if (server.upgrade(req, { headers: protocol ? { 'sec-websocket-protocol': protocol } : undefined })) return;
         return new Response('upgrade failed', { status: 400 });
       }
       if (url.pathname === '/page') return new Response('<!doctype html><html><head><meta charset="utf-8"><title>Page</title></head><body>hi</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (url.pathname === '/hello') {
-        return Response.json({ host: req.headers.get('host'), cfRay: req.headers.get('cf-ray'), xfh: req.headers.get('x-forwarded-host'), query: url.search });
+        return Response.json({
+          host: req.headers.get('host'), cfRay: req.headers.get('cf-ray'), xfh: req.headers.get('x-forwarded-host'), query: url.search,
+          cookie: req.headers.get('cookie'), access: req.headers.get('cf-access-jwt-assertion'),
+          accessClient: req.headers.get('cf-access-client-secret'), authorization: req.headers.get('authorization'),
+        });
       }
       if (url.pathname === '/cookies') {
         const h = new Headers();
         h.append('set-cookie', 'a=1; Path=/');
         h.append('set-cookie', 'b=2; Path=/');
+        h.append('set-cookie', '__edgeport_pair=origin-value; Path=/');
         return new Response('ok', { headers: h });
       }
       if (url.pathname === '/echo') return new Response(req.body, { headers: { 'content-type': req.headers.get('content-type') ?? 'application/octet-stream' } });
