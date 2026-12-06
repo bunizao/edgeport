@@ -87,3 +87,22 @@ test('config is off without variables and must be complete', () => {
   });
   expect(() => accessConfig({ EDGEPORT_ACCESS_AUD: 'a' })).toThrow();
 });
+
+test('per-host Access audiences preserve the legacy fallback', async () => {
+  const settings = {
+    EDGEPORT_ACCESS_HOSTS: JSON.stringify({
+      'private.example.invalid': { teamDomain: TEAM, audiences: [AUD] },
+      'public.example.invalid': null,
+      'other.example.invalid': { teamDomain: TEAM, audiences: ['other-audience'] },
+    }),
+    EDGEPORT_ACCESS_TEAM_DOMAIN: TEAM,
+    EDGEPORT_ACCESS_AUD: 'legacy',
+  };
+  const privateHost = new AccessVerifier(accessConfig(settings, 'private.example.invalid')!, fetcher, now);
+  const otherHost = new AccessVerifier(accessConfig(settings, 'other.example.invalid')!, fetcher, now);
+  const token = await sign(good);
+  expect((await privateHost.verifyToken(token)).ok).toBe(true);
+  expect(await otherHost.verifyToken(token)).toMatchObject({ ok: false, reason: 'wrong audience' });
+  expect(accessConfig(settings, 'public.example.invalid')).toBeNull();
+  expect(accessConfig(settings, 'legacy.example.invalid')?.audiences).toEqual(['legacy']);
+});

@@ -5,7 +5,8 @@
 
 import { readFile } from 'node:fs/promises';
 import { Cloudflare, CloudflareError, isPermissionError, TOKEN_URL } from './cloudflare';
-import { ensureGitIgnored, readEnvFile, writeEnvFile } from './env-file';
+import { ensureGitIgnored, readEnvFile, untrackedEnvPath, writeEnvFile } from './env-file';
+import { accessConfig, type AccessConfig } from './access';
 import { AGENT_PATH, EDGEPORT_VERSION } from './protocol';
 
 export const COMPATIBILITY_DATE = '2026-11-01';
@@ -98,16 +99,34 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     next,
   };
 
+  let secret: string | undefined;
   const failed = (step: string, error: unknown, fix?: string): SetupResult => {
     const permission = error instanceof CloudflareError ? error.permission : undefined;
+    let detail = error instanceof Error ? error.message : String(error);
+    for (const value of [options.token, secret]) {
+      if (value && value.length >= 8) detail = detail.replaceAll(value, '[redacted]');
+    }
     record({
       step,
       status: 'failed',
-      detail: error instanceof Error ? error.message : String(error),
-      fix: fix ?? (isPermissionError(error) && permission ? `give the API token the "${permission}" permission, or create one with everything: ${TOKEN_URL}` : undefined),
+      detail,
+      fix: fix ?? (isPermissionError(error) && permission ? `give the API token the "${permission}" permission, or create one with everything: ${TOKEN_URL}` : 'check the reported error, then rerun setup'),
     });
     return result;
   };
+
+  let envFile: string;
+  try {
+    envFile = untrackedEnvPath(options.envFile);
+  } catch (error) {
+    return failed('env file', error, 'choose an untracked regular file with --env-path');
+  }
+  if (host && !validHost(host)) {
+    return failed('hostname', new Error('invalid preview hostname'), 'pass a hostname such as dev.example.com or *-dev.example.com');
+  }
+  if ((options.access?.length || options.noAccess) && (!host || wildcard || (options.noAccess && options.access?.length))) {
+    return failed('access', new Error('choose one Access setting and a concrete hostname'), 'pass --host and either --access or --no-access');
+  }
 
   // 1. Account
   let accountId = options.accountId;
@@ -143,68 +162,132 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     record({ step: 'zone', status: 'unchanged', detail: zone.name });
   }
 
-  // 3. Secret: reuse EDGEPORT_SECRET from the environment or the env file
-  // unless asked to rotate, so every machine that has it keeps working.
-  const env = readEnvFile(options.envFile);
-  const fromProcess = Boolean(process.env.EDGEPORT_SECRET);
-  let secret = process.env.EDGEPORT_SECRET || env.EDGEPORT_SECRET;
-  const newSecret = !secret || options.rotateSecret;
-  if (newSecret) secret = randomSecret();
-
-  // 4. Access (before the upload, so its variables go up with the script)
-  let accessVars: Record<string, string> | undefined;
-  if (options.noAccess) {
-    accessVars = { EDGEPORT_ACCESS_TEAM_DOMAIN: '', EDGEPORT_ACCESS_AUD: '' };
-    record({ step: 'access', status: options.dryRun ? 'planned' : 'done', detail: 'verification turned off' });
-  } else if (options.access?.length) {
-    if (!host || wildcard) return failed('access', new Error('--access needs a concrete --host'));
+  // Preflight host ownership before touching the Worker or any Access app.
+  let useRoute = Boolean(options.route || wildcard);
+  let attached = false;
+  if (host && zone) {
     try {
-      const org = await cf.get<{ auth_domain: string }>(`${a}/access/organizations`, 'Access: Organizations, Identity Providers, and Groups: Read');
-      const apps = await cf.get<AccessApp[]>(`${a}/access/apps?per_page=1000`, 'Access: Apps and Policies: Edit');
-      const include = options.access.map((who) => (who.startsWith('@') ? { email_domain: { domain: who.slice(1) } } : { email: { email: who } }));
-      const app = await ensureAccessApp(cf, a, apps, {
-        name: `edgeport ${host}`,
-        domain: host,
-        policies: [{ name: 'edgeport: allowed people', decision: 'allow', include }],
-      }, options.dryRun);
-      await ensureAccessApp(cf, a, apps, {
-        name: `edgeport ${host} agent`,
-        domain: `${host}${AGENT_PATH}`,
-        policies: [{ name: 'edgeport: agent uses its secret', decision: 'bypass', include: [{ everyone: {} }] }],
-      }, options.dryRun);
-      accessVars = { EDGEPORT_ACCESS_TEAM_DOMAIN: org.auth_domain, EDGEPORT_ACCESS_AUD: app.aud };
-      result.access = true;
-      record({ step: 'access', status: options.dryRun ? 'planned' : 'done', detail: `${org.auth_domain}, allows ${options.access.join(', ')}` });
+      const domains = wildcard ? [] : await cf.get<{ hostname: string; service: string }[]>(`${a}/workers/domains?hostname=${encodeURIComponent(host)}`, 'Workers Scripts: Edit');
+      const domain = domains.find((item) => item.hostname === host);
+      if (domain && domain.service !== options.name) return failed('hostname', new Error(`${host} is already attached to another Worker`));
+      attached = Boolean(domain);
+      if (!domain) {
+        const routes = await cf.get<{ pattern: string; script?: string }[]>(`/zones/${zone.id}/workers/routes`, 'Workers Routes: Edit');
+        const existingRoute = routes.find((item) => item.pattern === `${host}/*`);
+        if (existingRoute && existingRoute.script !== options.name) return failed('route', new Error(`${host} already has another Worker route`));
+        attached = routes.some((item) => item.script === options.name && item.pattern.endsWith('/*') && matchesPattern(item.pattern, host));
+        useRoute ||= attached;
+        if (!wildcard) {
+          const records = await cf.get<{ proxied: boolean }[]>(`/zones/${zone.id}/dns_records?name=${encodeURIComponent(host)}`, 'DNS: Edit');
+          if (records.length && !useRoute) {
+            return failed('hostname', new Error(`${host} already has DNS records`), 'choose another hostname, or pass --route if edgeport should replace its current traffic');
+          }
+          if (records.length && !records.some((item) => item.proxied)) {
+            return failed('dns', new Error(`${host} has no proxied DNS record`), 'proxy the DNS record before attaching a Worker route');
+          }
+        }
+      }
     } catch (error) {
-      return failed('access', error);
+      return failed(useRoute ? 'route' : 'hostname', error);
     }
   }
 
-  // 5. Worker script
   let existing: { id: string; migration_tag?: string } | undefined;
   let currentBindings: Binding[] = [];
+  let hasSecret = false;
   try {
     const scripts = await cf.get<{ id: string; migration_tag?: string }[]>(`${a}/workers/scripts`, 'Workers Scripts: Edit');
-    existing = scripts.find((s) => s.id === options.name);
+    existing = scripts.find((script) => script.id === options.name);
     if (existing) {
       const settings = await cf.get<{ bindings?: Binding[] }>(`${a}/workers/scripts/${options.name}/settings`, 'Workers Scripts: Edit');
       currentBindings = settings.bindings ?? [];
+      if (!currentBindings.some((binding) => binding.type === 'durable_object_namespace' && binding.name === 'EDGEPORT')) {
+        return failed('worker', new Error('an unrelated Worker already uses this name'), 'select a separate Worker with --name');
+      }
+      const secrets = await cf.get<{ name: string }[]>(`${a}/workers/scripts/${options.name}/secrets`, 'Workers Scripts: Edit');
+      hasSecret = secrets.some((binding) => binding.name === 'EDGEPORT_SECRET');
     }
   } catch (error) {
     return failed('worker', error);
   }
-
   const plain = new Map<string, string>();
   for (const binding of currentBindings) if (binding.type === 'plain_text' && binding.text !== undefined) plain.set(binding.name, binding.text);
-  for (const [key, value] of Object.entries(accessVars ?? {})) {
-    if (value) plain.set(key, value);
-    else plain.delete(key);
+
+  let env: Record<string, string>;
+  try {
+    env = readEnvFile(envFile);
+  } catch (error) {
+    return failed('env file', error, 'choose a readable untracked file with --env-path');
   }
+  const fromProcess = Boolean(process.env.EDGEPORT_SECRET);
+  secret = process.env.EDGEPORT_SECRET || env.EDGEPORT_SECRET;
+  if (secret && /[\r\n]/.test(secret)) {
+    return failed('secret', new Error('EDGEPORT_SECRET must be a single line'), 'set the correct secret and rerun setup');
+  }
+  if (hasSecret && !secret && !options.rotateSecret) {
+    return failed('secret', new Error('the Worker already has an EDGEPORT_SECRET'), 'provide the existing secret in the environment or select a separate Worker with --name');
+  }
+  const newSecret = !secret || options.rotateSecret;
+  if (newSecret) secret = randomSecret();
+  let ignored: ReturnType<typeof ensureGitIgnored> = null;
+  let workerSource: string | undefined;
+  if (!options.dryRun) {
+    try {
+      workerSource = await options.workerSource();
+    } catch (error) {
+      return failed('worker', error, 'build the Worker bundle, then rerun setup');
+    }
+    try {
+      ignored = ensureGitIgnored(envFile);
+      if (!hasSecret && newSecret) writeEnvFile(envFile, { EDGEPORT_SECRET: secret! });
+    } catch (error) {
+      return failed('env file', error, 'choose a writable untracked file with --env-path');
+    }
+  }
+
+  // Keep legacy Worker-wide Access settings as a fallback for older installations.
+  let removeAccessApps: AccessApp[] = [];
+  try {
+    const accessHosts = new Map<string, AccessConfig | null>(Object.entries(JSON.parse(plain.get('EDGEPORT_ACCESS_HOSTS') ?? '{}')));
+    if (host && (options.access?.length || options.noAccess)) {
+      const apps = await cf.get<AccessApp[]>(`${a}/access/apps?per_page=1000`, 'Access: Apps and Policies: Edit');
+      const domains = new Map([[host, `edgeport ${host}`], [`${host}${AGENT_PATH}`, `edgeport ${host} agent`]]);
+      const matching = apps.filter((app) => domains.has(app.domain));
+      if (matching.some((app) => domains.get(app.domain) !== app.name)) {
+        return failed('access', new Error('the hostname already has an Access application outside edgeport'), 'manage the existing Access app directly or choose another hostname');
+      }
+      if (options.noAccess) {
+        accessHosts.set(host, null);
+        removeAccessApps = matching;
+      } else {
+        const org = await cf.get<{ auth_domain: string }>(`${a}/access/organizations`, 'Access: Organizations, Identity Providers, and Groups: Read');
+        const include = options.access!.map((who) => (who.startsWith('@') ? { email_domain: { domain: who.slice(1) } } : { email: { email: who } }));
+        const app = await ensureAccessApp(cf, a, apps, {
+          name: domains.get(host)!,
+          domain: host,
+          policies: [{ name: 'edgeport: allowed people', decision: 'allow', include }],
+        }, options.dryRun);
+        await ensureAccessApp(cf, a, apps, {
+          name: domains.get(`${host}${AGENT_PATH}`)!,
+          domain: `${host}${AGENT_PATH}`,
+          policies: [{ name: 'edgeport: agent uses its secret', decision: 'bypass', include: [{ everyone: {} }] }],
+        }, options.dryRun);
+        accessHosts.set(host, { teamDomain: org.auth_domain, audiences: [app.aud] });
+        record({ step: 'access', status: options.dryRun ? 'planned' : 'done', detail: `allows ${options.access!.join(', ')} on ${host}` });
+      }
+    } else if (host && !wildcard && !attached && !accessHosts.has(host)) {
+      accessHosts.set(host, null);
+    }
+    if (accessHosts.size) plain.set('EDGEPORT_ACCESS_HOSTS', JSON.stringify(Object.fromEntries(accessHosts)));
+    result.access = Boolean(accessConfig(Object.fromEntries(plain), host));
+  } catch (error) {
+    return failed('access', error);
+  }
+
   if (options.firstLoad === false) plain.set('EDGEPORT_FIRST_LOAD', 'off');
   if (options.firstLoad === true) plain.delete('EDGEPORT_FIRST_LOAD');
   if (options.panel === false) plain.set('EDGEPORT_PANEL', 'off');
   if (options.panel === true) plain.delete('EDGEPORT_PANEL');
-  if (!accessVars) result.access = Boolean(plain.get('EDGEPORT_ACCESS_TEAM_DOMAIN') && plain.get('EDGEPORT_ACCESS_AUD'));
 
   const metadata: Record<string, unknown> = {
     main_module: 'worker.js',
@@ -212,6 +295,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     bindings: [
       { type: 'durable_object_namespace', name: 'EDGEPORT', class_name: 'Relay' },
       ...[...plain].map(([name, text]) => ({ type: 'plain_text', name, text })),
+      ...(!hasSecret || options.rotateSecret ? [{ type: 'secret_text', name: 'EDGEPORT_SECRET', text: secret }] : []),
     ],
     keep_bindings: ['secret_text'],
     observability: { enabled: true },
@@ -226,7 +310,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     try {
       const form = new FormData();
       form.set('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-      form.set('worker.js', new Blob([await options.workerSource()], { type: 'application/javascript+module' }), 'worker.js');
+      form.set('worker.js', new Blob([workerSource!], { type: 'application/javascript+module' }), 'worker.js');
       await cf.request('PUT', `${a}/workers/scripts/${options.name}`, form, 'Workers Scripts: Edit');
       record({ step: 'worker', status: 'done', detail: `${existing ? 'updated' : 'created'} ${options.name} (edgeport ${EDGEPORT_VERSION})` });
     } catch (error) {
@@ -234,15 +318,28 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     }
   }
 
-  // 6. Secret on the Worker
-  if (options.dryRun) {
-    record({ step: 'secret', status: 'planned', detail: newSecret ? 'generate a new secret' : `reuse EDGEPORT_SECRET from ${fromProcess ? 'the environment' : options.envFile}` });
-  } else {
+  const updatesSecret = !hasSecret || options.rotateSecret;
+  record({
+    step: 'secret',
+    status: options.dryRun ? 'planned' : updatesSecret ? 'done' : 'unchanged',
+    detail: hasSecret && options.rotateSecret ? 'rotated the shared Worker secret' : hasSecret ? 'kept the existing Worker secret' : 'configured the Worker secret',
+  });
+
+  if (hasSecret && options.rotateSecret && !options.dryRun) {
     try {
-      await cf.request('PUT', `${a}/workers/scripts/${options.name}/secrets`, { name: 'EDGEPORT_SECRET', text: secret, type: 'secret_text' }, 'Workers Scripts: Edit');
-      record({ step: 'secret', status: 'done', detail: newSecret ? 'generated a new secret' : `kept EDGEPORT_SECRET from ${fromProcess ? 'the environment' : options.envFile}` });
+      writeEnvFile(envFile, { EDGEPORT_SECRET: secret! });
     } catch (error) {
-      return failed('secret', error);
+      return failed('env file', error, 'make the credentials path writable and rerun setup with --rotate-secret');
+    }
+  }
+  if (options.noAccess) {
+    try {
+      if (!options.dryRun) {
+        for (const app of removeAccessApps) await cf.request('DELETE', `${a}/access/apps/${app.id}`, undefined, 'Access: Apps and Policies: Edit');
+      }
+      record({ step: 'access', status: options.dryRun ? 'planned' : 'done', detail: `turned off Access for ${host}` });
+    } catch (error) {
+      return failed('access', error);
     }
   }
 
@@ -253,40 +350,13 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
     if (!options.dryRun) await cf.request('POST', `${a}/workers/scripts/${options.name}/subdomain`, { enabled: true }, 'Workers Scripts: Edit');
     record({ step: 'workers.dev', status: options.dryRun ? 'planned' : 'done', detail: result.workersDev });
   } catch (error) {
+    if (!host) return failed('workers.dev', error, 'enable the workers.dev account subdomain or pass --host');
     record({ step: 'workers.dev', status: 'skipped', detail: error instanceof Error ? error.message : String(error) });
   }
 
   // 8. Hostname
   if (host && zone) {
     try {
-      // A wildcard route set up earlier (e.g. *-preview.example.com) already
-      // covers this host: then it only needs its DNS record.
-      let useRoute = Boolean(options.route || wildcard);
-      if (!useRoute) {
-        const routes = await cf
-          .get<{ pattern: string; script?: string }[]>(`/zones/${zone.id}/workers/routes`, 'Workers Routes: Edit')
-          .catch(() => []);
-        useRoute = routes.some((r) => r.script === options.name && matchesPattern(r.pattern, host));
-      }
-      // A hostname that already has its own DNS record (a tunnel, an old
-      // server) can't become a Custom Domain: put a route in front of it.
-      if (!useRoute) {
-        const domains = await cf
-          .get<{ hostname: string; service: string }[]>(`${a}/workers/domains?hostname=${encodeURIComponent(host)}`, 'Workers Scripts: Edit')
-          .catch(() => []);
-        if (!domains.some((d) => d.hostname === host)) {
-          const records = await cf
-            .get<{ type: string; proxied: boolean }[]>(`/zones/${zone.id}/dns_records?name=${encodeURIComponent(host)}`, 'DNS: Edit')
-            .catch((error) => {
-              record({ step: 'hostname', status: 'skipped', detail: `could not read DNS records for ${host} (${error instanceof Error ? error.message : error}); assuming it has none`, fix: 'give the API token "DNS: Edit" so setup can choose between a Custom Domain and a route' });
-              return [];
-            });
-          if (records.length) {
-            useRoute = true;
-            record({ step: 'hostname', status: 'unchanged', detail: `${host} already has a ${records[0]!.type} record, so edgeport uses a Worker route in front of it` });
-          }
-        }
-      }
       if (useRoute) await ensureRoute(cf, zone, host, options, record);
       else await ensureCustomDomain(cf, a, zone, host, options, record);
     } catch (error) {
@@ -294,7 +364,7 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
         error instanceof CloudflareError && isPermissionError(error)
           ? `give the API token "${error.permission}" on ${zone.name}, or create one with everything: ${TOKEN_URL}`
           : undefined;
-      return failed(options.route || wildcard ? 'route' : 'custom domain', error, fix);
+      return failed(useRoute ? 'route' : 'custom domain', error, fix);
     }
     result.edge = `https://${host}`;
   } else {
@@ -308,8 +378,11 @@ export async function setup(options: SetupOptions): Promise<SetupResult> {
   } else {
     const values: Record<string, string> = { EDGEPORT_SECRET: secret! };
     if (edge) values.EDGEPORT_EDGE = edge;
-    writeEnvFile(options.envFile, values);
-    const ignored = ensureGitIgnored(options.envFile);
+    try {
+      writeEnvFile(envFile, values);
+    } catch (error) {
+      return failed('env file', error, 'choose a writable untracked file with --env-path');
+    }
     record({
       step: 'env file',
       status: 'done',
@@ -381,7 +454,7 @@ async function ensureRoute(cf: Cloudflare, zone: Zone, host: string, options: Se
   const z = `/zones/${zone.id}`;
   const pattern = `${host}/*`;
   const routes = await cf.get<{ id: string; pattern: string; script?: string }[]>(`${z}/workers/routes`, 'Workers Routes: Edit');
-  const covering = routes.find((r) => r.pattern === pattern || (r.script === options.name && matchesPattern(r.pattern, host)));
+  const covering = routes.find((r) => r.pattern === pattern || (r.script === options.name && r.pattern.endsWith('/*') && matchesPattern(r.pattern, host)));
   if (covering && covering.script === options.name) {
     record({ step: 'route', status: 'unchanged', detail: covering.pattern });
   } else if (covering) {
@@ -428,6 +501,16 @@ async function ensureWildcardDns(cf: Cloudflare, zone: Zone, host: string, optio
     await cf.request('POST', `/zones/${zone.id}/dns_records`, { type: 'AAAA', name, content: '100::', proxied: true, comment: 'edgeport: names for agents' }, 'DNS: Edit');
     record({ step: 'dns', status: 'done', detail: `${name} AAAA 100:: proxied (names without their own record reach Cloudflare)` });
   }
+}
+
+function validHost(host: string): boolean {
+  if (host.length > 253) return false;
+  const labels = host.split('.');
+  if (labels.length < 2 || host.split('*').length > 2) return false;
+  return labels.every((label, index) => {
+    const value = index === 0 ? label.replace('*', 'x') : label;
+    return value.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
+  });
 }
 
 export function matchesPattern(pattern: string, host: string): boolean {

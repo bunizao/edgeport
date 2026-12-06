@@ -43,13 +43,15 @@ function fakeCloudflare(opts: { routesForbidden?: boolean; scriptExists?: boolea
     if (method === 'GET' && p.startsWith('/zones?name=')) return ok(p.includes('example.com') && !p.includes('preview') ? [{ id: 'z1', name: 'example.com' }] : []);
     if (method === 'GET' && p === `${A}/workers/scripts`) return ok(state.script ? [state.script] : []);
     if (method === 'GET' && p === `${A}/workers/scripts/edgeport/settings`) return ok({ bindings: state.bindings });
+    if (method === 'GET' && p === `${A}/workers/scripts/edgeport/secrets`) return ok(state.secret ? [{ name: 'EDGEPORT_SECRET' }] : []);
     if (method === 'PUT' && p === `${A}/workers/scripts/edgeport`) {
-      const meta = body as { bindings: unknown[]; migrations?: { new_tag: string } };
+      const meta = body as { bindings: { type: string; text?: string }[]; migrations?: { new_tag: string } };
       state.script = { id: 'edgeport', migration_tag: meta.migrations?.new_tag ?? state.script?.migration_tag };
-      state.bindings = meta.bindings;
+      const secret = meta.bindings.find((binding) => binding.type === 'secret_text');
+      if (secret) state.secret = secret.text;
+      state.bindings = meta.bindings.filter((binding) => binding.type !== 'secret_text');
       return ok({ id: 'edgeport' });
     }
-    if (method === 'PUT' && p === `${A}/workers/scripts/edgeport/secrets`) return (state.secret = (body as { text: string }).text), ok({});
     if (method === 'GET' && p === `${A}/workers/subdomain`) return ok({ subdomain: 'me' });
     if (method === 'POST' && p === `${A}/workers/scripts/edgeport/subdomain`) return ok({ enabled: true });
     if (method === 'GET' && p.startsWith(`${A}/workers/domains`)) return ok(state.domains);
@@ -80,6 +82,10 @@ function fakeCloudflare(opts: { routesForbidden?: boolean; scriptExists?: boolea
       return ok(app);
     }
     if (method === 'PUT' && p.startsWith(`${A}/access/apps/`)) return ok(state.apps.find((a) => p.endsWith(a.id)));
+    if (method === 'DELETE' && p.startsWith(`${A}/access/apps/`)) {
+      state.apps = state.apps.filter((app) => !p.endsWith(app.id));
+      return ok({});
+    }
     return Response.json({ success: false, errors: [{ code: 7003, message: `unexpected ${method} ${p}` }], result: null }, { status: 404 });
   }) as unknown as typeof fetch;
   return { fetcher, calls, state };
@@ -141,11 +147,39 @@ describe('setup', () => {
     }
   });
 
-  test('a second project on the same Worker adds only its hostname', async () => {
+  test('a second project preserves the shared secret and the first Access app', async () => {
     const cf = fakeCloudflare();
-    await setup(base(cf.fetcher, { host: 'a-preview.example.com' }));
-    await setup(base(cf.fetcher, { host: 'b-preview.example.com', envFile: path.join(dir, 'b.env') }));
-    expect(cf.state.domains.map((d) => d.hostname)).toEqual(['a-preview.example.com', 'b-preview.example.com']);
+    const a = 'a-preview.example.com';
+    const b = 'b-preview.example.com';
+    expect((await setup(base(cf.fetcher, { host: a, access: ['a@example.com'] }))).ok).toBe(true);
+    const secret = cf.state.secret!;
+    const secondFile = path.join(dir, 'b.env');
+    cf.calls.length = 0;
+    const missing = await setup(base(cf.fetcher, { host: b, access: ['b@example.com'], envFile: secondFile }));
+    expect(missing.steps.at(-1)?.step).toBe('secret');
+    expect(cf.calls.every((call) => call.method === 'GET')).toBe(true);
+    writeFileSync(secondFile, `EDGEPORT_SECRET=${secret}\n`);
+    expect((await setup(base(cf.fetcher, { host: b, access: ['b@example.com'], envFile: secondFile }))).ok).toBe(true);
+    expect(cf.state.secret === secret).toBe(true);
+    expect(cf.state.domains.map((domain) => domain.hostname)).toEqual([a, b]);
+    const hosts = () => JSON.parse((cf.state.bindings.find((binding) => (binding as { name?: string }).name === 'EDGEPORT_ACCESS_HOSTS') as { text: string }).text);
+    expect(hosts()[a].audiences).toEqual(['aud-0']);
+    expect(hosts()[b].audiences).toEqual(['aud-2']);
+    expect((await setup(base(cf.fetcher, { host: b, noAccess: true, envFile: secondFile }))).ok).toBe(true);
+    expect(hosts()[a].audiences).toEqual(['aud-0']);
+    expect(hosts()[b]).toBeNull();
+    expect(cf.state.apps.map((app) => app.domain)).toEqual([a, `${a}/_edgeport/connect`]);
+  });
+
+  test('tracked dotenv is rejected before any API calls', async () => {
+    const cf = fakeCloudflare();
+    writeFileSync(envFile, 'APP_CONFIG=original\n');
+    execFileSync('git', ['add', '.env.local'], { cwd: dir });
+    const result = await setup(base(cf.fetcher));
+    expect(result.ok).toBe(false);
+    expect(result.steps.at(-1)?.fix).toContain('--env-path');
+    expect(readFileSync(envFile, 'utf8')).toBe('APP_CONFIG=original\n');
+    expect(cf.calls).toHaveLength(0);
   });
 
   test('wildcard route, then a concrete host under it gets a DNS record instead of a Custom Domain', async () => {
@@ -163,10 +197,14 @@ describe('setup', () => {
     expect(cf.state.dns).toEqual([{ id: 'd', type: 'AAAA', name: 'blog-preview.example.com', content: '100::', proxied: true, comment: 'edgeport' } as never]);
   });
 
-  test('a hostname that already has a DNS record gets a route in front of it', async () => {
+  test('existing DNS records require an explicit route before taking traffic', async () => {
     const cf = fakeCloudflare();
     cf.state.dns.push({ id: 'old', type: 'CNAME', proxied: true, name: 'app-preview.example.com' });
-    const result = await setup(base(cf.fetcher, { host: 'app-preview.example.com' }));
+    const refused = await setup(base(cf.fetcher, { host: 'app-preview.example.com' }));
+    expect(refused.ok).toBe(false);
+    expect(refused.steps.at(-1)?.fix).toContain('--route');
+    expect(cf.calls.every((call) => call.method === 'GET')).toBe(true);
+    const result = await setup(base(cf.fetcher, { host: 'app-preview.example.com', route: true }));
     expect(result.ok).toBe(true);
     expect(cf.state.domains).toEqual([]);
     expect(cf.state.routes).toEqual([{ id: 'r0', pattern: 'app-preview.example.com/*', script: 'edgeport' }]);
@@ -188,8 +226,10 @@ describe('setup', () => {
     expect(result.ok).toBe(true);
     expect(result.access).toBe(true);
     expect(cf.state.apps.map((a) => a.domain)).toEqual(['app-preview.example.com', 'app-preview.example.com/_edgeport/connect']);
-    expect(cf.state.bindings).toContainEqual({ type: 'plain_text', name: 'EDGEPORT_ACCESS_TEAM_DOMAIN', text: 'team.cloudflareaccess.com' });
-    expect(cf.state.bindings).toContainEqual({ type: 'plain_text', name: 'EDGEPORT_ACCESS_AUD', text: 'aud-0' });
+    expect(cf.state.bindings).toContainEqual({
+      type: 'plain_text', name: 'EDGEPORT_ACCESS_HOSTS',
+      text: JSON.stringify({ 'app-preview.example.com': { teamDomain: 'team.cloudflareaccess.com', audiences: ['aud-0'] } }),
+    });
     const policy = (cf.calls.find((c) => c.method === 'POST' && c.path.endsWith('/access/apps'))!.body as { policies: { include: unknown[] }[] }).policies[0]!;
     expect(policy.include).toEqual([{ email: { email: 'me@example.com' } }, { email_domain: { domain: 'example.org' } }]);
   });
@@ -255,6 +295,16 @@ describe('doctor', () => {
       fetcher: make((_, init) => ((init.headers as Record<string, string> | undefined)?.authorization ? Response.json({ ok: false }, { status: 401, headers: { 'x-edgeport': '1' } }) : new Response('', { status: 426, headers: { 'x-edgeport': '1' } }))),
     });
     expect(wrong.checks.at(-1)!.check).toBe('secret');
+  });
+
+  test('an offline agent makes doctor fail', async () => {
+    const fetcher = make((_url, init) => init.headers
+      ? Response.json({ ok: true, version: EDGEPORT_VERSION, agentConnected: false })
+      : new Response(null, { status: 426, headers: { 'x-edgeport': EDGEPORT_VERSION } }));
+    const result = await doctor({ edge, secret: 's', fetcher });
+    expect(result.ok).toBe(false);
+    expect(result.checks.at(-1)).toMatchObject({ check: 'agent', ok: false });
+    expect(result.checks.at(-1)?.fix).toContain('start the dev server');
   });
 
   test('missing config points at setup', async () => {

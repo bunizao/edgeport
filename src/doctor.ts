@@ -58,12 +58,22 @@ export async function doctor(options: DoctorOptions): Promise<DoctorResult> {
   add({ check: 'edge reachable', ok: true, detail: `${edge.host} is served by edgeport ${probe.headers.get(EDGE_HEADER)}` });
 
   // Secret and state
-  const status = await fetcher(statusUrl, { headers: { authorization: `Bearer ${options.secret}` }, redirect: 'manual' });
+  let status: Response;
+  try {
+    status = await fetcher(statusUrl, { headers: { authorization: `Bearer ${options.secret}` }, redirect: 'manual' });
+  } catch (error) {
+    add({ check: 'secret', ok: false, detail: error instanceof Error ? error.message : String(error), fix: 'check the network connection to the edge, then rerun doctor' });
+    return result;
+  }
   if (status.status === 401) {
     add({ check: 'secret', ok: false, detail: 'the Worker rejects EDGEPORT_SECRET', fix: 'run setup again: it puts the secret from your env file on the Worker' });
     return result;
   }
-  const state = (await status.json().catch(() => ({}))) as { version?: string; agentConnected?: boolean; access?: boolean; firstLoad?: boolean };
+  const state = (await status.json().catch(() => ({}))) as { ok?: boolean; version?: string; agentConnected?: boolean; access?: boolean } | null;
+  if (!status.ok || state?.ok !== true) {
+    add({ check: 'secret', ok: false, detail: `the authenticated edge check returned HTTP ${status.status} or invalid status data`, fix: 'check that the hostname reaches edgeport, then rerun doctor' });
+    return result;
+  }
   add({ check: 'secret', ok: true, detail: 'the Worker accepts EDGEPORT_SECRET' });
   add({
     check: 'worker version',
@@ -74,12 +84,12 @@ export async function doctor(options: DoctorOptions): Promise<DoctorResult> {
 
   // Is the page itself protected the way the Worker thinks?
   if (state.access) {
-    const page = await fetcher(edge.toString(), { redirect: 'manual' });
-    const viaAccess = page.status >= 300 && page.status < 400 && /cloudflareaccess\.com/.test(page.headers.get('location') ?? '');
+    const page = await fetcher(edge.toString(), { redirect: 'manual' }).catch(() => undefined);
+    const viaAccess = Boolean(page && page.status >= 300 && page.status < 400 && /cloudflareaccess\.com/.test(page.headers.get('location') ?? ''));
     add({
       check: 'access',
       ok: viaAccess,
-      detail: viaAccess ? 'Cloudflare Access asks visitors to sign in' : `the Worker verifies Access tokens, but ${edge.host} answered ${page.status} without a sign-in`,
+      detail: viaAccess ? 'Cloudflare Access asks visitors to sign in' : `no Cloudflare Access sign-in redirect from ${edge.host}${page ? ` (HTTP ${page.status})` : ''}`,
       fix: viaAccess ? undefined : 'add an Access application for the hostname, or run setup again with --access you@example.com',
     });
   } else {
@@ -96,10 +106,12 @@ export async function doctor(options: DoctorOptions): Promise<DoctorResult> {
     }
   }
 
+  const connected = state.agentConnected === true;
   add({
     check: 'agent',
-    ok: true,
-    detail: state.agentConnected ? 'an agent is connected' : 'no agent connected yet: run npx @bunizao/edgeport <port>',
+    ok: connected,
+    detail: connected ? 'an agent is connected' : 'no agent connected yet',
+    fix: connected ? undefined : 'start the dev server and run npx @bunizao/edgeport <port>',
   });
 
   result.ok = checks.every((c) => c.ok);

@@ -17,6 +17,12 @@ export interface AccessConfig {
   audiences: string[];
 }
 
+export interface AccessSettings {
+  EDGEPORT_ACCESS_HOSTS?: string;
+  EDGEPORT_ACCESS_TEAM_DOMAIN?: string;
+  EDGEPORT_ACCESS_AUD?: string;
+}
+
 export interface AccessIdentity {
   email?: string;
   sub?: string;
@@ -50,7 +56,18 @@ const KEYS_TTL_MS = 60 * 60 * 1000;
 export const ACCESS_COOKIE = 'CF_Authorization';
 export const ACCESS_ASSERTION = 'cf-access-jwt-assertion';
 
-export function accessConfig(env: { EDGEPORT_ACCESS_TEAM_DOMAIN?: string; EDGEPORT_ACCESS_AUD?: string }): AccessConfig | null {
+export function accessConfig(env: AccessSettings, hostname?: string): AccessConfig | null {
+  if (hostname && env.EDGEPORT_ACCESS_HOSTS) {
+    const hosts = JSON.parse(env.EDGEPORT_ACCESS_HOSTS) as Record<string, AccessConfig | null>;
+    if (Object.hasOwn(hosts, hostname)) {
+      const host = hosts[hostname];
+      if (host === null) return null;
+      if (!host?.teamDomain || !Array.isArray(host.audiences) || !host.audiences.length) {
+        throw new Error('edgeport: invalid hostname Access configuration');
+      }
+      return accessConfig({ EDGEPORT_ACCESS_TEAM_DOMAIN: host.teamDomain, EDGEPORT_ACCESS_AUD: host.audiences.join(',') });
+    }
+  }
   const teamDomain = env.EDGEPORT_ACCESS_TEAM_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
   const audiences = (env.EDGEPORT_ACCESS_AUD ?? '')
     .split(',')

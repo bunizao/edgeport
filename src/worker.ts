@@ -34,19 +34,15 @@ import {
 import { PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
 import { PAIR_CODE_TTL_MS, PAIR_COOKIE, PAIR_PATH, accessIdentity, isPaired, pairCookie, randomCode, sameOriginWrite } from './pairing';
-import { ACCESS_ASSERTION, ACCESS_COOKIE, AccessVerifier, accessConfig, forbidden } from './access';
+import { ACCESS_ASSERTION, ACCESS_COOKIE, AccessVerifier, accessConfig, forbidden, type AccessSettings } from './access';
 
-export interface Env {
+export interface Env extends AccessSettings {
   EDGEPORT: DurableObjectNamespace<Relay>;
   /** Shared secret the agent presents as `Authorization: Bearer <secret>`. */
   EDGEPORT_SECRET: string;
   /** Set to "off" to leave HTML untouched (no learned preloads, no loading hint). */
   EDGEPORT_FIRST_LOAD?: string;
   EDGEPORT_PANEL?: string;
-  /** Cloudflare Access team domain, e.g. "myteam.cloudflareaccess.com". */
-  EDGEPORT_ACCESS_TEAM_DOMAIN?: string;
-  /** Access application Audience (AUD) tag(s), comma-separated. */
-  EDGEPORT_ACCESS_AUD?: string;
 }
 
 const ACCEPT_TIMEOUT_MS = 15_000;
@@ -57,14 +53,18 @@ const IDENTITY_HEADERS = ['x-edgeport-access-email', 'x-edgeport-access-sub', 'x
 const ACCESS_HEADERS = new Set([ACCESS_ASSERTION, 'cf-access-client-id', 'cf-access-client-secret']);
 const EDGE_COOKIES = new Set([PAIR_COOKIE.toLowerCase(), ACCESS_COOKIE.toLowerCase()]);
 
-let verifier: { key: string; instance: AccessVerifier } | undefined;
+const verifiers = new Map<string, AccessVerifier>();
 
-function accessVerifier(env: Env): AccessVerifier | null {
-  const config = accessConfig(env);
+function accessVerifier(env: Env, hostname: string): AccessVerifier | null {
+  const config = accessConfig(env, hostname);
   if (!config) return null;
   const key = `${config.teamDomain}|${config.audiences.join(',')}`;
-  if (verifier?.key !== key) verifier = { key, instance: new AccessVerifier(config) };
-  return verifier.instance;
+  let verifier = verifiers.get(key);
+  if (!verifier) {
+    verifier = new AccessVerifier(config);
+    verifiers.set(key, verifier);
+  }
+  return verifier;
 }
 
 export default {
@@ -73,7 +73,7 @@ export default {
     const headers = new Headers(request.headers);
     for (const name of IDENTITY_HEADERS) headers.delete(name);
 
-    const access = url.pathname === AGENT_PATH ? null : accessVerifier(env);
+    const access = url.pathname === AGENT_PATH ? null : accessVerifier(env, url.hostname);
     if (access) {
       const result = await access.verify(request);
       if (!result.ok) return forbidden(result.reason);
@@ -137,7 +137,7 @@ export class Relay extends DurableObject<Env> {
 
     if (url.pathname === AGENT_PATH) {
       if (request.method === 'POST') return this.agentPost(request, url);
-      if (!upgrade) return this.status(request);
+      if (!upgrade) return this.status(request, url.hostname);
       return this.acceptAgent(request);
     }
     if (url.pathname === INFO_PATH) return request.method === 'POST' ? this.postFromPanel(request, url) : this.panelInfo(request, url);
@@ -153,7 +153,7 @@ export class Relay extends DurableObject<Env> {
   // ---- agent connection -------------------------------------------------
 
   /** GET on the agent path: identifies the edge; with the secret, reports its state as JSON. */
-  private async status(request: Request): Promise<Response> {
+  private async status(request: Request, hostname: string): Promise<Response> {
     const secret = this.env.EDGEPORT_SECRET;
     const presented = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
     if (!presented) {
@@ -168,7 +168,7 @@ export class Relay extends DurableObject<Env> {
         version: EDGEPORT_VERSION,
         protocol: PROTOCOL_VERSION,
         agentConnected: Boolean(this.agent()),
-        access: Boolean(this.env.EDGEPORT_ACCESS_TEAM_DOMAIN && this.env.EDGEPORT_ACCESS_AUD),
+        access: Boolean(accessConfig(this.env, hostname)),
         firstLoad: this.env.EDGEPORT_FIRST_LOAD !== 'off',
         panel: this.env.EDGEPORT_PANEL !== 'off',
       },

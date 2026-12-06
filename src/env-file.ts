@@ -2,7 +2,7 @@
 // can hand the secret to the agent's next run without ever printing it.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, appendFileSync, chmodSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 export function readEnvFile(file: string): Record<string, string> {
@@ -20,12 +20,13 @@ export function readEnvFile(file: string): Record<string, string> {
 
 /** Sets keys in a dotenv file, replacing existing lines and appending new ones. */
 export function writeEnvFile(file: string, values: Record<string, string>): void {
+  file = untrackedEnvPath(file);
   const lines = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : [];
   const pending = new Map(Object.entries(values));
   const updated = lines.map((line) => {
     const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
-    if (match && pending.has(match[1]!)) {
-      const value = pending.get(match[1]!)!;
+    if (match && Object.hasOwn(values, match[1]!)) {
+      const value = values[match[1]!]!;
       pending.delete(match[1]!);
       return `${match[1]}=${value}`;
     }
@@ -33,12 +34,35 @@ export function writeEnvFile(file: string, values: Record<string, string>): void
   });
   while (updated.length && updated[updated.length - 1] === '') updated.pop();
   for (const [key, value] of pending) updated.push(`${key}=${value}`);
-  writeFileSync(file, `${updated.join('\n')}\n`, { mode: 0o600 });
+  const temp = mkdtempSync(path.join(path.dirname(file), '.edgeport-'));
+  const next = path.join(temp, 'env');
   try {
-    chmodSync(file, 0o600);
-  } catch {
-    // best effort on filesystems without modes
+    writeFileSync(next, `${updated.join('\n')}\n`, { mode: 0o600 });
+    renameSync(next, file);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
+}
+
+function gitRoot(dir: string): string | undefined {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function untrackedEnvPath(file: string): string {
+  const dir = realpathSync(path.dirname(path.resolve(file)));
+  const target = path.join(dir, path.basename(file));
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) throw new Error('the credentials path must be a regular file');
+  const root = gitRoot(dir);
+  if (root) {
+    const tracked = execFileSync('git', ['--literal-pathspecs', 'ls-files', '--cached', '-z', '--', target], { cwd: root });
+    if (tracked.length) throw new Error('the credentials file is already tracked by Git');
+  }
+  return target;
 }
 
 /**
@@ -46,21 +70,20 @@ export function writeEnvFile(file: string, values: Record<string, string>): void
  * the file is not inside a git work tree.
  */
 export function ensureGitIgnored(file: string): 'already-ignored' | 'added-to-gitignore' | null {
-  const dir = path.dirname(path.resolve(file));
-  let root: string;
-  try {
-    root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-  } catch {
-    return null;
-  }
+  file = untrackedEnvPath(file);
+  const root = gitRoot(path.dirname(file));
+  if (!root) return null;
   try {
     execFileSync('git', ['check-ignore', '-q', path.resolve(file)], { cwd: root, stdio: 'ignore' });
     return 'already-ignored';
   } catch {
-    const relative = path.relative(root, path.resolve(file)).split(path.sep).join('/');
+    const relative = path.relative(root, file).split(path.sep).join('/');
+    if (/[\r\n]/.test(relative)) throw new Error('the credentials path must not contain a newline');
+    const pattern = relative.replace(/[\\*?[\] ]/g, '\\$&');
     const gitignore = path.join(root, '.gitignore');
     const prefix = existsSync(gitignore) && !readFileSync(gitignore, 'utf8').endsWith('\n') ? '\n' : '';
-    appendFileSync(gitignore, `${prefix}${relative}\n`);
+    appendFileSync(gitignore, `${prefix}/${pattern}\n`);
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: root, stdio: 'ignore' });
     return 'added-to-gitignore';
   }
 }

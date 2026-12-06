@@ -24,9 +24,14 @@ containers and AI agents' sandboxes. All it needs is one outbound `wss://`.
 
 Open `https://dev.example.com`. `setup` deploys the Worker, attaches the
 hostname and saves `EDGEPORT_EDGE` and `EDGEPORT_SECRET` to a git-ignored
-`.env.local`. Rerun it any time; it is idempotent and keeps an existing
-`EDGEPORT_SECRET`. On other machines or cloud environments, set the same two
-variables and run the agent.
+`.env.local`. To add a project to a shared Worker, supply its existing
+`EDGEPORT_SECRET` in the environment. Use `--name` for a Worker with its own
+secret. Run `doctor` after starting the agent.
+
+Keep the edge URL and secret together in one dotenv file or set both in the
+environment. With only the secret in the environment, pass a trusted `--edge`.
+For Bun source runs, use `bun --no-env-file src/cli.ts` so edgeport reads the
+dotenv file itself.
 
 ### Or let your agent do it
 
@@ -53,6 +58,7 @@ edgeport pair                  new one-time link to message the agent from a bro
 | --- | --- |
 | `--access you@x.com,@x.com` | private: Cloudflare Access sign-in for these emails or domains (`--no-access` to undo) |
 | `--host "*-dev.example.com"` | wildcard: every agent serves `<branch>-dev.example.com` on its own (last segment of the git branch), so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Keep the `*` in a name one level below your domain, which the free certificate covers |
+| `--route` | send an existing DNS hostname's traffic to the Worker |
 | `--host-header localhost:4321` | for dev servers that reject other hosts (Vite `allowedHosts`) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
 
@@ -70,12 +76,13 @@ flowchart LR
 ```
 
 Requests are multiplexed over the agent's socket: streaming bodies both ways,
-browser WebSockets (HMR) bridged frame by frame, cookies and redirects intact.
-Your dev server sees the public `Host` (or `--host-header`), plus
-`X-Forwarded-Host`/`-Proto` and Cloudflare's `cf-*` headers.
+browser WebSockets (HMR) bridged to the configured origin, application cookies
+and redirects preserved. Your dev server sees the public `Host` (or
+`--host-header`) and forwarding headers. Edgeport keeps pairing cookies and
+Cloudflare Access credentials at the edge.
 
-- **Access:** with `--access`, the Worker also verifies the Access JWT itself,
-  so the `workers.dev` URL stays closed too. The identity arrives as
+- **Access:** with `--access`, the Worker verifies the Access JWT against the
+  preview hostname's audience. The verified identity arrives as
   `X-Edgeport-Access-Email` and `X-Edgeport-Access-Sub`.
 - **Preview panel:** a small pill in the corner of every previewed page shows
   the branch, last commit, pull request and CI checks (the agent reads them

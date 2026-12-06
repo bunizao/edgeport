@@ -40,14 +40,15 @@ Run these in the project's folder.
    ```
    It deploys or updates the shared `edgeport` Worker, keeps or creates the
    secret, attaches the hostname, and writes `EDGEPORT_EDGE` and
-   `EDGEPORT_SECRET` to `.env.local` (git-ignored). If another project
-   already uses edgeport on this account, the same command just adds this
-   hostname to the same Worker.
+   `EDGEPORT_SECRET` to `.env.local` (git-ignored). To add a hostname to an
+   existing Worker, supply its current secret in the environment. Use
+   `--name` if the project needs a separate Worker and secret.
    - `ok: false`: the last entry of `steps` has `detail` and `fix`. A missing
      token permission is named there: ask the person to add it, then rerun.
    - In a cloud environment where `.env.local` does not persist, ask the
      person to copy `EDGEPORT_EDGE` and `EDGEPORT_SECRET` from it into the
-     environment's secret settings. Do not print the secret yourself.
+     environment's secret settings. Do not print the secret yourself. If only
+     the secret is in the environment, pass the trusted URL with `--edge`.
 
    If several branches or sessions need previews at the same time, ask once
    for a wildcard: `setup --host "*-dev.example.com"`. After that every
@@ -106,7 +107,7 @@ mismatch until you do.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `setup` fails at `custom domain` with "already has a DNS record" | Rerun with `--route` |
+| `setup` reports an existing DNS record | Choose an unused hostname, or use `--route` with the person's go-ahead to replace its current traffic |
 | Page loads but HMR keeps reconnecting, or `Invalid Host header` | Add `--host-header localhost:<port>` |
 | Agent cannot connect behind a proxy | Check `HTTPS_PROXY` is set and the edge host is not in `NO_PROXY` |
 | First load is slow | Expected once per page: later loads use learned preloads |
