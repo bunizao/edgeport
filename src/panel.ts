@@ -43,7 +43,9 @@ a{color:inherit;text-decoration:none}
 
 .pill{display:flex;align-items:center;gap:8px;height:34px;padding:0 14px 0 12px;border-radius:999px;background:var(--bg);box-shadow:var(--float);
 font-size:13px;font-weight:500;letter-spacing:-.005em;transition:transform 160ms var(--ease)}
+.pill{touch-action:none;-webkit-user-select:none;user-select:none}
 .pill:active{transform:scale(.96)}
+.w.drag .pill{transform:scale(1.04);box-shadow:var(--shadow);cursor:grabbing}
 .pill .lb{max-width:18ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .dot{position:relative;width:7px;height:7px;border-radius:50%;flex:none;background:hsl(var(--fg)/.25)}
@@ -143,6 +145,13 @@ transform-origin:calc(100% - 28px) 100%;transition:opacity 200ms var(--ease),tra
 .pickbar{position:absolute;right:0;bottom:0;display:flex;align-items:center;gap:10px;height:34px;padding:0 6px 0 14px;border-radius:999px;background:hsl(var(--fg));color:var(--bg);box-shadow:var(--float);font-size:13px;font-weight:500;white-space:nowrap}
 .pickbar[hidden]{display:none}
 .pickbar button{height:24px;padding:0 10px;border-radius:12px;background:hsl(0 0% 50%/.25);font-size:12px}
+.w.top .card,.w.top .toast{bottom:auto;top:44px}
+.w.left .card,.w.left .toast,.w.left .pickbar{right:auto;left:0}
+.w.top .pickbar{bottom:auto;top:0}
+.w.top .card,.w.top .toast{transform-origin:calc(100% - 28px) 0}
+.w.left .card,.w.left .toast{transform-origin:28px 100%}
+.w.top.left .card,.w.top.left .toast{transform-origin:28px 0}
+.w.top .card[hidden],.w.top .toast[hidden]{transform:translateY(-6px) scale(.97)}
 @media (prefers-reduced-motion:reduce){.card,.card[hidden],.pill,.chev,.toast,.toast[hidden],.ic,.send{transition:none}.dot.run::after{animation:none}}
 `;
 
@@ -200,10 +209,14 @@ var I={
 };
 
 var host=d.createElement('div');host.setAttribute('data-edgeport-panel-host','');
-host.style.cssText='position:fixed;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));z-index:2147483646';
+var corner='br';try{corner=localStorage.getItem('edgeport-corner')||'br'}catch(e){}
+function place(){var t=corner[0]==='t',l=corner[1]==='l';
+  host.style.cssText='position:fixed;z-index:2147483646;'+(t?'top:max(12px,env(safe-area-inset-top))':'bottom:max(12px,env(safe-area-inset-bottom))')+';'+(l?'left:max(12px,env(safe-area-inset-left))':'right:max(12px,env(safe-area-inset-right))');
+  if(w){w.classList.toggle('top',t);w.classList.toggle('left',l)}}
+var w;place();
 var root=host.attachShadow({mode:'open'});
 root.innerHTML='<style>'+CSS+'</style><div class="w"><div class="card" role="dialog" aria-label="Preview details" hidden></div><div class="toast" role="status" hidden><p></p></div><button class="pill" type="button" aria-expanded="false"><span class="dot"></span><span class="lb"></span><span class="badge" hidden></span></button><div class="pickbar" hidden>Click an element<button type="button">Cancel</button></div><div class="hl" hidden><b></b></div></div>';
-var w=root.querySelector('.w'),pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
+w=root.querySelector('.w');place();var pill=root.querySelector('.pill'),card=root.querySelector('.card'),dot=root.querySelector('.dot'),badgeEl=root.querySelector('.badge'),toast=root.querySelector('.toast'),toastTimer,seen='';
 try{seen=localStorage.getItem('edgeport-seen')||''}catch(e){}
 var draft='',sending=false,showAll=false,view='main',picked=null,withErrs=false,qrUrl='',picking=false;
 root.querySelector('.lb').textContent=cfg.label;
@@ -377,7 +390,25 @@ function wireComposer(){
 }
 
 function toggle(v){open=v;card.hidden=!v;if(!v)view='main';if(v){toast.hidden=true;render()}pill.setAttribute('aria-expanded',String(v));try{localStorage.setItem('edgeport-panel',v?'open':'closed')}catch(e){}if(v)poll()}
-pill.onclick=function(){toggle(!open)};
+// Drag the pill to any corner; it snaps to the nearest one and stays there.
+var drag=null,moved=false,reduce=matchMedia('(prefers-reduced-motion: reduce)');
+pill.addEventListener('pointerdown',function(e){if(e.button)return;drag={x:e.clientX,y:e.clientY,id:e.pointerId};moved=false;try{pill.setPointerCapture(e.pointerId)}catch(x){}});
+pill.addEventListener('pointermove',function(e){if(!drag||e.pointerId!==drag.id)return;var dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!moved&&dx*dx+dy*dy<36)return;
+  if(!moved){moved=true;if(open)toggle(false);toast.hidden=true;w.classList.add('drag');host.style.transition='none';drag.r=pill.getBoundingClientRect()}
+  var r=drag.r;dx=Math.max(4-r.left,Math.min(innerWidth-4-r.right,dx));dy=Math.max(4-r.top,Math.min(innerHeight-4-r.bottom,dy));
+  host.style.transform='translate('+dx+'px,'+dy+'px)'});
+function drop(e){if(!drag||e.pointerId!==drag.id)return;drag=null;if(!moved)return;w.classList.remove('drag');
+  var r=pill.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,before=host.getBoundingClientRect();
+  corner=(cy<innerHeight/2?'t':'b')+(cx<innerWidth/2?'l':'r');try{localStorage.setItem('edgeport-corner',corner)}catch(x){}
+  host.style.transform='';place();var after=host.getBoundingClientRect();
+  if(reduce.matches)return;
+  // FLIP: start where it was dropped, glide into the corner.
+  host.style.transform='translate('+(before.left-after.left)+'px,'+(before.top-after.top)+'px)';host.getBoundingClientRect();
+  host.style.transition='transform 420ms cubic-bezier(.32,1.25,.5,1)';host.style.transform='';
+  setTimeout(function(){host.style.transition=''},440)}
+pill.addEventListener('pointerup',drop);pill.addEventListener('pointercancel',drop);
+pill.onclick=function(e){if(moved){moved=false;e.preventDefault();return}toggle(!open)};
 root.addEventListener('keydown',function(e){if(e.key==='Escape'&&open){toggle(false);pill.focus()}});
 d.addEventListener('keydown',function(e){if(picking&&e.key==='Escape'){e.preventDefault();endPick(false)}else if(e.altKey&&e.code==='Period'&&!e.metaKey&&!e.ctrlKey){e.preventDefault();toggle(!open);if(open)focusInput()}},true);
 d.addEventListener('pointerdown',function(e){if(open&&!picking&&e.composedPath().indexOf(host)<0)toggle(false)});

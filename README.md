@@ -88,7 +88,8 @@ Your dev server sees the public `Host` (or `--host-header`), plus
   message carries the page and window size; the target button attaches an
   element you click on the page, and page errors (uncaught, rejected promises,
   `console.error`) can be attached in one click. The QR button opens the page
-  on a phone, already paired. `Alt+.` opens and closes the panel.
+  on a phone, already paired. `Alt+.` opens and closes the panel; drag the
+  pill to any corner and it stays there.
 - **First loads:** the edge learns each page's modules and adds
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. `setup --first-load off` disables it.
