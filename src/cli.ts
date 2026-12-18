@@ -8,6 +8,7 @@ import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 import { TOKEN_URL } from './cloudflare';
 import { defaultLabel, resolveEdge } from './name';
+import { loadSession, sessionFile } from './session';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
 over one outbound WebSocket. Works behind HTTPS proxies and in cloud dev containers.
@@ -46,6 +47,10 @@ run options:
   --host-header <host>   Host header for the dev server, e.g. localhost:4321
   --no-info              don't report git and GitHub status to the panel
   --no-pair              don't print a pairing link on start
+  --fallback <url>       https URL the offline page links to while the agent is down,
+                         e.g. this branch's last deployed build
+  --new-session          forget paired browsers and panel messages from earlier runs
+                         (by default a restarted agent keeps them)
 
 common:
   --json                 machine-readable output on stdout; exit code 0 = ok, 1 = failed
@@ -74,6 +79,8 @@ const { values, positionals } = parseArgs({
     'no-info': { type: 'boolean' },
     wait: { type: 'string' },
     'no-pair': { type: 'boolean' },
+    fallback: { type: 'string' },
+    'new-session': { type: 'boolean' },
     name: { type: 'string' },
     'env-path': { type: 'string' },
     label: { type: 'string' },
@@ -189,20 +196,33 @@ const rawOrigin = positionals[0] ?? fail('missing <port|url> of your dev server'
 const origin = toOrigin(rawOrigin);
 const edgeTemplate = config.edge || fail('no edge: pass --edge, set EDGEPORT_EDGE, or run edgeport setup');
 const secret = config.secret || fail('EDGEPORT_SECRET is not set: run edgeport setup, or set it in .env.local');
-const edge = await resolveEdge(edgeTemplate, { label: values.label, secret }).catch((error: Error) => fail(error.message));
+const label = values.label ?? defaultLabel();
+let fallback: string | undefined;
+if (values.fallback) {
+  const url = URL.canParse(values.fallback) ? new URL(values.fallback) : undefined;
+  if (url?.protocol !== 'https:' || url.username || url.password) fail('--fallback must be an https URL without credentials');
+  fallback = url!.href;
+}
+const saved = loadSession(sessionFile({ cwd: process.cwd(), edge: edgeTemplate, label }), values['new-session']);
+const edge = await resolveEdge(edgeTemplate, { label, secret, session: saved.session }).catch((error: Error) => fail(error.message));
 if (json) process.stdout.write(`${JSON.stringify({ event: 'edge', url: edge, at: new Date().toISOString() })}\n`);
+
+const log = json
+  ? (line: string) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
+  : undefined;
+if (saved.kept) (log ?? console.log)('edgeport: resuming the previous session, so browsers paired before stay paired (--new-session resets)');
 
 const agent = new Agent({
   edge,
   secret,
   origin,
   hostHeader: values['host-header'],
-  label: values.label ?? defaultLabel(),
+  label,
   info: !values['no-info'],
   pair: !values['no-pair'],
-  log: json
-    ? (line) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
-    : undefined,
+  session: saved.session,
+  fallback,
+  log,
 });
 agent.start();
 

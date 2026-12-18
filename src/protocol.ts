@@ -12,8 +12,10 @@ export const PING_TEXT = 'edgeport:ping';
 export const PONG_TEXT = 'edgeport:pong';
 export const PROTOCOL_VERSION = 2;
 export const AGENT_SESSION_HEADER = 'x-edgeport-session';
+/** Optional, agent -> edge: an https URL the offline page links to while no agent is connected. */
+export const FALLBACK_HEADER = 'x-edgeport-fallback';
 /** Package version; the edge reports it so `edgeport doctor` can spot a stale Worker. */
-export const EDGEPORT_VERSION = '0.2.0';
+export const EDGEPORT_VERSION = '0.3.0';
 /** Header on every response the edge itself produces. */
 export const EDGE_HEADER = 'x-edgeport';
 

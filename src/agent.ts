@@ -10,6 +10,7 @@ import https from 'node:https';
 import {
   AGENT_PATH,
   AGENT_SESSION_HEADER,
+  FALLBACK_HEADER,
   Frame,
   HOP_BY_HOP,
   PING_TEXT,
@@ -43,6 +44,10 @@ export interface AgentOptions {
   info?: boolean;
   /** Print a one-time pairing link on the first connection (default true). */
   pair?: boolean;
+  /** Session id (UUID); reuse one to keep paired browsers across restarts. Default: a new one. */
+  session?: string;
+  /** Shown on the edge's offline page while no agent is connected, e.g. the branch's last deployed build. */
+  fallback?: string;
   log?: (line: string) => void;
 }
 
@@ -69,7 +74,7 @@ export class Agent {
   private pingTimer?: ReturnType<typeof setInterval>;
   private infoTimer?: ReturnType<typeof setInterval>;
   private paired = false;
-  private readonly session = crypto.randomUUID();
+  private readonly session: string;
   private requests = new Map<number, http.ClientRequest>();
   private responses = new Map<number, http.IncomingMessage>();
   private sockets = new Map<number, SocketLike>();
@@ -81,6 +86,7 @@ export class Agent {
     this.origin = new URL(options.origin);
     this.edge = new URL(options.edge);
     this.log = options.log ?? ((line) => console.log(line));
+    this.session = options.session ?? crypto.randomUUID();
   }
 
   start(): void {
@@ -107,6 +113,7 @@ export class Agent {
           authorization: `Bearer ${this.options.secret}`,
           'x-edgeport-version': String(PROTOCOL_VERSION),
           [AGENT_SESSION_HEADER]: this.session,
+          ...(this.options.fallback ? { [FALLBACK_HEADER]: this.options.fallback } : {}),
         },
       });
     } catch (error) {

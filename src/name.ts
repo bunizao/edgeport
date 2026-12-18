@@ -4,7 +4,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { hostname } from 'node:os';
-import { AGENT_PATH } from './protocol';
+import { AGENT_PATH, AGENT_SESSION_HEADER } from './protocol';
 
 export interface ResolveOptions {
   /** Name to put in place of `*`. Defaults to the git branch's last segment, then the machine name. */
@@ -12,6 +12,8 @@ export interface ResolveOptions {
   secret?: string;
   /** Pick another name when an agent already serves this one (default true). */
   avoidTaken?: boolean;
+  /** This agent's session: a name its own earlier run still holds counts as free. */
+  session?: string;
   fetcher?: typeof fetch;
   cwd?: string;
 }
@@ -74,9 +76,11 @@ export async function resolveEdge(edge: string, options: ResolveOptions = {}): P
   for (let n = 1; n <= 9; n++) {
     const candidate = n === 1 ? first : fillEdge(edge, `${slug(label).slice(0, 55)}-${n}`);
     try {
-      const response = await fetcher(new URL(AGENT_PATH, candidate), { headers: { authorization: `Bearer ${options.secret}` }, redirect: 'manual' });
-      const state = (await response.json().catch(() => ({}))) as { agentConnected?: boolean };
-      if (!state.agentConnected) return candidate;
+      const headers: Record<string, string> = { authorization: `Bearer ${options.secret}` };
+      if (options.session) headers[AGENT_SESSION_HEADER] = options.session;
+      const response = await fetcher(new URL(AGENT_PATH, candidate), { headers, redirect: 'manual' });
+      const state = (await response.json().catch(() => ({}))) as { agentConnected?: boolean; yours?: boolean };
+      if (!state.agentConnected || state.yours) return candidate;
     } catch {
       return candidate;
     }

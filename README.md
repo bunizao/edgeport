@@ -60,6 +60,8 @@ edgeport pair                  new one-time link to message the agent from a bro
 | `--host "*-dev.example.com"` | wildcard: every agent serves `<branch>-dev.example.com` on its own (last segment of the git branch), so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Keep the `*` in a name one level below your domain, which the free certificate covers |
 | `--route` | send an existing DNS hostname's traffic to the Worker |
 | `--host-header localhost:4321` | for dev servers that reject other hosts (Vite `allowedHosts`) |
+| `--fallback https://...` | link the offline page to another build, e.g. the branch's last deploy |
+| `--new-session` | forget browsers paired with earlier runs (a restarted agent keeps them by default) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
 
 Each hostname gets its own relay, so one Worker serves all your projects.
@@ -91,8 +93,10 @@ Cloudflare Access credentials at the edge.
   are easy to tell apart. Without `--access`, anyone with the URL can see the
   panel and its status. Opening a one-time pairing link grants one browser
   permission to message the running agent and view its own sent messages.
-  Reconnecting the same agent keeps the pairing. Starting a new agent clears
-  the old pairings and messages. Pair only on previews whose scripts you trust.
+  The agent saves its session under `~/.local/state/edgeport` (one per
+  checkout, edge and name), so a restarted agent keeps its pairings,
+  messages and wildcard hostname. `--new-session` clears them. Pair only on
+  previews whose scripts you trust.
   `setup --panel off` disables both the panel and its API.
 - **Messaging the agent:** each message carries the page and window size; the
   target button attaches an element you click on the page, and page errors
@@ -103,6 +107,11 @@ Cloudflare Access credentials at the edge.
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. Learning is limited to recent pages and
   successful JavaScript responses. `setup --first-load off` disables it.
+- **When the agent is down:** the preview shows a "paused" page with when
+  it was last live and the last commit, and reloads by itself once the agent
+  is back. `--fallback <url>` adds a link to another build, such as the
+  branch's latest deploy. An agent whose machine went to sleep without
+  closing its socket counts as gone after about a minute.
 - **Limits:** for development, not production traffic. Request bodies are
   capped by your Workers plan.
 

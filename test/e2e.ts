@@ -22,7 +22,7 @@ async function startEdge(panel: 'on' | 'off') {
   });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 60; i++) {
-    const up = await fetch(url).then((response) => response.status === 502, () => false);
+    const up = await fetch(url).then((response) => response.status === 503, () => false);
     if (up) return url;
     await Bun.sleep(500);
   }
@@ -32,7 +32,9 @@ const local = !EDGE;
 EDGE ??= await startEdge('on');
 const origin = startOrigin();
 const settings = { secret: SECRET, origin: `http://127.0.0.1:${origin.port}`, hostHeader: 'localhost:4321', pair: false };
-const agent = new Agent({ ...settings, edge: EDGE, log: (line) => console.log('  [agent]', line) });
+const SESSION = crypto.randomUUID();
+const FALLBACK = 'https://example.com/last-build?b=1&c=<x>';
+const agent = new Agent({ ...settings, edge: EDGE, session: SESSION, fallback: FALLBACK, log: (line) => console.log('  [agent]', line) });
 agent.start();
 await Bun.sleep(1500);
 
@@ -157,13 +159,30 @@ check('previous inbox can still receive a message before reconnect', (await pane
 agent.stop();
 await Bun.sleep(500);
 const offline = await fetch(`${EDGE}/hello`);
-check('offline page after agent stops', offline.status === 502);
+check('offline response after agent stops', offline.status === 503 && offline.headers.get('x-edgeport-offline') === '1');
+const offlinePage = await fetch(`${EDGE}/hello`, { headers: { accept: 'text/html' } }).then((response) => response.text());
+check('offline page says when the agent was last live', offlinePage.includes('Last live') && offlinePage.includes('is paused'), offlinePage.slice(0, 400));
+check('offline page links the escaped fallback', offlinePage.includes('href="https://example.com/last-build?b=1&#38;c=%3Cx%3E"'), offlinePage.slice(0, 1200));
+const ownName = await fetch(`${EDGE}/_edgeport/connect`, { headers: { authorization: `Bearer ${SECRET}`, 'x-edgeport-session': SESSION } }).then((r) => r.json()) as any;
+check('status without an agent is not taken', !ownName.agentConnected && !ownName.yours, ownName);
 
 agent.start();
 await Bun.sleep(1000);
 const reconnectedView = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } }).then((response) => response.json()) as { canWrite: boolean; sent: unknown[] };
 check('reconnecting the same agent preserves pairing', reconnectedView.canWrite && reconnectedView.sent.length === 2);
+const held = await fetch(`${EDGE}/_edgeport/connect`, { headers: { authorization: `Bearer ${SECRET}`, 'x-edgeport-session': SESSION } }).then((r) => r.json()) as any;
+const other = await fetch(`${EDGE}/_edgeport/connect`, { headers: { authorization: `Bearer ${SECRET}`, 'x-edgeport-session': crypto.randomUUID() } }).then((r) => r.json()) as any;
+check('status tells an agent its own earlier run holds the name', held.agentConnected && held.yours && other.agentConnected && !other.yours, { held, other });
 agent.stop();
+await Bun.sleep(500);
+
+// A restarted process (new Agent object) that saved its session keeps the pairing.
+const restarted = new Agent({ ...settings, edge: EDGE, session: SESSION });
+restarted.start();
+await Bun.sleep(1000);
+const restartedView = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } }).then((response) => response.json()) as { canWrite: boolean; sent: unknown[] };
+check('a restarted agent with the saved session keeps pairing and messages', restartedView.canWrite && restartedView.sent.length === 2, restartedView);
+restarted.stop();
 await Bun.sleep(500);
 
 const replacement = new Agent({ ...settings, edge: EDGE, info: false });

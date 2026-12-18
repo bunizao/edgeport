@@ -12,6 +12,7 @@ import { qrSvg } from './qr';
 import {
   AGENT_PATH,
   AGENT_SESSION_HEADER,
+  FALLBACK_HEADER,
   INFO_PATH,
   QR_PATH,
   type AgentInfo,
@@ -52,6 +53,16 @@ const RESPONSE_TIMEOUT_MS = 100_000;
 const MAX_PAIR_CODES = 8;
 const MAX_PANEL_INFO_BYTES = 32 * 1024;
 const PANEL_KEY = 'panel:state';
+const OFFLINE_KEY = 'offline';
+const OFFLINE_HEADER = 'x-edgeport-offline';
+/** Agents ping every 20 s; one that misses three is treated as gone (a frozen container keeps its socket open). */
+const AGENT_STALE_MS = 65_000;
+
+/** What the offline page knows about the last agent. */
+interface OfflineState {
+  fallback?: string;
+  lastSeen?: number;
+}
 
 /** Identity headers the edge sets after Access verification; never trusted from clients. */
 const IDENTITY_HEADERS = ['x-edgeport-access-email', 'x-edgeport-access-sub', 'x-edgeport-access-common-name'];
@@ -163,7 +174,7 @@ export class Relay extends DurableObject<Env> {
     }
 
     const agent = this.agent();
-    if (!agent) return offline();
+    if (!agent) return this.offline(request, url);
 
     return upgrade ? this.bridgeSocket(request, agent, url) : this.relayRequest(request, agent, url);
   }
@@ -186,6 +197,8 @@ export class Relay extends DurableObject<Env> {
         version: EDGEPORT_VERSION,
         protocol: PROTOCOL_VERSION,
         agentConnected: Boolean(this.agent()),
+        // The asking agent's own earlier run holds this name: it may take it back.
+        yours: Boolean(this.agent()) && request.headers.get(AGENT_SESSION_HEADER) === this.agentSession(),
         access: Boolean(accessConfig(this.env, hostname)),
         firstLoad: this.env.EDGEPORT_FIRST_LOAD !== 'off',
         panel: this.env.EDGEPORT_PANEL !== 'off',
@@ -391,6 +404,7 @@ export class Relay extends DurableObject<Env> {
       }
       this.ctx.acceptWebSocket(pair[1], ['agent']);
       pair[1].serializeAttachment(session);
+      await this.ctx.storage.put(OFFLINE_KEY, { fallback: fallbackUrl(request.headers.get(FALLBACK_HEADER)) } satisfies OfflineState);
     });
     if (this.env.EDGEPORT_FIRST_LOAD !== 'off') {
       this.ctx.waitUntil(this.learner.discardLegacyPageBatch().catch(() => {}));
@@ -401,7 +415,46 @@ export class Relay extends DurableObject<Env> {
   }
 
   private agent(): WebSocket | undefined {
-    return this.ctx.getWebSockets('agent').find((ws) => ws.readyState === WebSocket.READY_STATE_OPEN);
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets('agent')) {
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+      const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime();
+      if (pinged === undefined || now - pinged < AGENT_STALE_MS) return ws;
+      // Its machine went to sleep without closing the socket.
+      try {
+        ws.close(1011, 'agent stopped answering');
+      } catch {
+        // already closed
+      }
+      this.agentGone(pinged);
+    }
+    return undefined;
+  }
+
+  /** Remembers when the agent was last seen, for the offline page. */
+  private agentGone(at = Date.now()): void {
+    this.dropAllStreams('agent disconnected');
+    this.ctx.waitUntil(
+      this.ctx.storage.transaction(async (txn) => {
+        const state = (await txn.get<OfflineState>(OFFLINE_KEY)) ?? {};
+        if (!state.lastSeen || state.lastSeen < at) await txn.put(OFFLINE_KEY, { ...state, lastSeen: at } satisfies OfflineState);
+      }),
+    );
+  }
+
+  private async offline(request: Request, url: URL): Promise<Response> {
+    const [state, panel] = await Promise.all([
+      this.ctx.storage.get<OfflineState>(OFFLINE_KEY),
+      this.env.EDGEPORT_PANEL === 'off' ? undefined : this.ctx.storage.get<PanelState>(PANEL_KEY),
+    ]);
+    const html = request.method === 'GET' && (request.headers.get('accept') ?? '').includes('text/html');
+    if (!html) {
+      return new Response('edgeport: no agent is connected\n', {
+        status: 503,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '5', [OFFLINE_HEADER]: '1', [EDGE_HEADER]: EDGEPORT_VERSION },
+      });
+    }
+    return offlinePage({ label: this.label(url, panel?.info), info: panel?.info, ...state });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -436,7 +489,7 @@ export class Relay extends DurableObject<Env> {
     if (this.ctx.getTags(ws).includes('agent')) {
       // A replaced agent closing must not take down its successor's streams.
       const current = this.agent();
-      if (!current || current === ws) this.dropAllStreams('agent disconnected');
+      if (!current || current === ws) this.agentGone();
       return;
     }
     const attachment = ws.deserializeAttachment() as ClientAttachment | null;
@@ -703,14 +756,58 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   ]);
 }
 
-function offline(): Response {
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+/** Only plain https URLs are linked from the public offline page. */
+export function fallbackUrl(raw: string | null | undefined): string | undefined {
+  if (!raw || raw.length > 2048 || !URL.canParse(raw)) return undefined;
+  const url = new URL(raw);
+  return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+}
+
+function ago(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+export function offlinePage(state: { label: string; info?: AgentInfo; fallback?: string; lastSeen?: number }, now = Date.now()): Response {
+  const lines: string[] = [];
+  if (state.lastSeen) lines.push(`Last live ${ago(now - state.lastSeen)}.`);
+  const commit = state.info?.commit;
+  if (commit) lines.push(`Last commit: <code>${escapeHtml(commit.sha.slice(0, 7))}</code> ${escapeHtml(commit.subject)}`);
+  const fallback = state.fallback
+    ? `<p><a class="go" href="${escapeHtml(state.fallback)}">Open the last deployed build</a></p><p class="note">It shows pushed commits only, without live reload.</p>`
+    : '';
   return new Response(
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
-      '<title>edgeport: offline</title><body style="font:16px system-ui;margin:3rem auto;max-width:32rem;padding:0 1rem">' +
-      '<h1 style="font-size:1.25rem">No agent is connected</h1>' +
-      '<p>Start <code>edgeport</code> next to your dev server, then reload.</p>' +
-      '<script>setTimeout(()=>location.reload(),3000)</script>',
-    { status: 502, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', [EDGE_HEADER]: EDGEPORT_VERSION } },
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      `<title>[${escapeHtml(state.label)}] paused</title><meta name="color-scheme" content="light dark">` +
+      '<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;box-sizing:border-box}' +
+      'main{max-width:30rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.5rem 0;color:color-mix(in srgb,currentColor 70%,transparent)}' +
+      'code{font-size:.9em}.go{display:inline-block;margin-top:.75rem;padding:.55rem .95rem;border-radius:.6rem;background:CanvasText;color:Canvas;text-decoration:none;font-weight:500}' +
+      '.note{font-size:.875rem}.wait{font-size:.875rem;margin-top:1.5rem}</style>' +
+      `<main><h1>${escapeHtml(state.label)} is paused</h1>` +
+      '<p>The dev server behind this preview is not running, usually because its machine went to sleep. It comes back here on its own once the agent restarts.</p>' +
+      lines.map((line) => `<p>${line}</p>`).join('') +
+      fallback +
+      '<p class="wait">Checking again every few seconds…</p></main>' +
+      // Poll quietly and reload only once the agent is back.
+      '<script>setInterval(()=>fetch(location.href,{method:"HEAD",cache:"no-store"}).then(r=>{if(r.headers.get("x-edgeport-offline")!=="1")location.reload()},()=>{}),5000)</script>',
+    {
+      status: 503,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'retry-after': '5',
+        [OFFLINE_HEADER]: '1',
+        [EDGE_HEADER]: EDGEPORT_VERSION,
+      },
+    },
   );
 }
 
