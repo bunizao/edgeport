@@ -140,6 +140,10 @@ When upgrading edgeport, rerun step 1 before starting the newer CLI.
 - `src/first-load.ts` holds learned preloads, origin warming and the loading hint.
 - Before a PR: `bun run check`, `bun run test`, `bun run test:e2e` (starts
   `wrangler dev` and a test origin), `bun run build`.
+- Adding a package: first look whether the platform or something already
+  installed does it. Take the newest major version; if something holds it
+  back, say what in `.github/dependabot.yml`. Say in the pull request what the
+  package is for.
 - `src/session.ts` saves the agent's session id so restarts keep pairings.
 - Releases: bump `version` in `package.json`, then publish a GitHub release
   tagged `v<version>`; the Release workflow publishes to npm.
