@@ -99,7 +99,7 @@ export interface SocketClose {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function encode(type: Frame, id: number, payload?: Uint8Array | string | object): Uint8Array {
+export function encode(type: Frame, id: number, payload?: Uint8Array | string | object): Uint8Array<ArrayBuffer> {
   let body: Uint8Array;
   if (payload === undefined) body = new Uint8Array(0);
   else if (payload instanceof Uint8Array) body = payload;

@@ -200,7 +200,7 @@ export class Agent {
     this.send(encode(Frame.Info, 0, info));
   }
 
-  private send(frame: Uint8Array): void {
+  private send(frame: Uint8Array<ArrayBuffer>): void {
     this.socket?.send(frame);
   }
 

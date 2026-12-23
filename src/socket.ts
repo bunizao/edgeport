@@ -4,7 +4,7 @@
 export interface SocketLike {
   readonly protocol: string;
   readonly bufferedAmount: number;
-  send(data: string | Uint8Array): void;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
   onopen?: () => void;
   onmessage?: (data: string | ArrayBuffer) => void;
