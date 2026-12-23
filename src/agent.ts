@@ -15,6 +15,7 @@ import {
   HOP_BY_HOP,
   PING_TEXT,
   PROTOCOL_VERSION,
+  REPLACED_REASON,
   decode,
   encode,
   isOriginPath,
@@ -26,6 +27,7 @@ import {
   type SocketClose,
   type SocketOpen,
 } from './protocol';
+import { HOST_REFUSED, STATUS_LIMIT, WAITING_HEADER, errorText, explainRefusal, waitingPage } from './origin-help';
 import { collectInfo } from './repo-info';
 import { openSocket, type SocketLike } from './socket';
 
@@ -36,7 +38,10 @@ export interface AgentOptions {
   secret: string;
   /** Local origin to serve, e.g. `http://127.0.0.1:4321`. */
   origin: string;
-  /** Host header to send to the origin. Defaults to the edge's public host. */
+  /**
+   * Host header to send to the origin. Defaults to the edge's public host, and
+   * to the origin's own once the dev server refuses that one.
+   */
   hostHeader?: string;
   /** Name shown in the preview panel and tab title; defaults to the hostname's first label. */
   label?: string;
@@ -49,6 +54,16 @@ export interface AgentOptions {
   /** Shown on the edge's offline page while no agent is connected, e.g. the branch's last deployed build. */
   fallback?: string;
   log?: (line: string) => void;
+  /** Finds another hostname when a different agent serves this one. Without it the agent stops. */
+  relocate?: () => Promise<string>;
+  /** Called when the agent gives up because another one serves its hostname. */
+  onReplaced?: () => void;
+}
+
+interface EdgeStatus {
+  protocol?: number;
+  agentConnected?: boolean;
+  yours?: boolean;
 }
 
 const INFO_INTERVAL_MS = 30_000;
@@ -73,18 +88,24 @@ export class Agent {
   private attempt = 0;
   private pingTimer?: ReturnType<typeof setInterval>;
   private infoTimer?: ReturnType<typeof setInterval>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
   private paired = false;
   private readonly session: string;
   private requests = new Map<number, http.ClientRequest>();
   private responses = new Map<number, http.IncomingMessage>();
   private sockets = new Map<number, SocketLike>();
   private readonly origin: URL;
-  private readonly edge: URL;
+  private edge: URL;
+  private hostHeader?: string;
+  private connectedBefore = false;
+  private lastProblem = '';
+  private originDown = false;
   private readonly log: (line: string) => void;
 
   constructor(private readonly options: AgentOptions) {
     this.origin = new URL(options.origin);
     this.edge = new URL(options.edge);
+    this.hostHeader = options.hostHeader;
     this.log = options.log ?? ((line) => console.log(line));
     this.session = options.session ?? crypto.randomUUID();
   }
@@ -96,6 +117,7 @@ export class Agent {
 
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     clearInterval(this.infoTimer);
     this.socket?.close(1000, 'agent stopping');
@@ -107,6 +129,8 @@ export class Agent {
     url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
 
     let socket: SocketLike;
+    let opened = false;
+    let problem = '';
     try {
       socket = openSocket(url.toString(), {
         headers: {
@@ -117,13 +141,16 @@ export class Agent {
         },
       });
     } catch (error) {
-      this.log(`edgeport: ${error instanceof Error ? error.message : error}`);
+      this.report(errorText(error));
       this.reconnect();
       return;
     }
     this.socket = socket;
 
     socket.onopen = () => {
+      opened = true;
+      this.connectedBefore = true;
+      this.lastProblem = '';
       this.attempt = 0;
       this.log(`edgeport: ${this.edge.origin} -> ${this.origin.origin}`);
       if (this.options.pair !== false && !this.paired) {
@@ -151,21 +178,82 @@ export class Agent {
       clearInterval(this.infoTimer);
       this.resetStreams();
       if (this.stopped) return;
-      this.log(`edgeport: disconnected (${code}${reason ? ` ${reason}` : ''})`);
-      if (code === 1008 || reason === 'unauthorized') {
-        this.log('edgeport: the edge rejected the secret');
-      }
-      this.reconnect();
+      if (opened) this.log(`edgeport: disconnected (${code}${reason ? ` ${reason}` : ''})`);
+      void this.recover(opened, problem || `connection closed (${code})`, reason === REPLACED_REASON);
     };
     socket.onerror = (message) => {
-      if (message) this.log(`edgeport: ${message}`);
+      problem = message;
+      if (opened && message) this.log(`edgeport: ${message}`);
     };
+  }
+
+  /** Says a problem once, not on every retry. */
+  private report(problem: string): void {
+    if (problem === this.lastProblem) return;
+    this.lastProblem = problem;
+    this.log(`edgeport: ${problem}`);
+  }
+
+  /**
+   * After a lost or refused connection: asks the edge why, then tries again.
+   * A hostname serves one agent, so an agent that lost its place to another
+   * one moves or stops. Coming back would only throw the other one out.
+   */
+  private async recover(opened: boolean, problem: string, replaced: boolean): Promise<void> {
+    let status: EdgeStatus = {};
+    try {
+      const response = await fetch(new URL(AGENT_PATH, this.edge), {
+        headers: { authorization: `Bearer ${this.options.secret}`, [AGENT_SESSION_HEADER]: this.session },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(STATUS_LIMIT),
+      });
+      const refusal = explainRefusal(response, this.edge.host);
+      if (refusal) this.report(refusal);
+      else {
+        status = ((await response.json().catch(() => null)) as EdgeStatus | null) ?? {};
+        if (status.protocol && status.protocol !== PROTOCOL_VERSION) this.report(`the Worker at ${this.edge.host} is another version. Run edgeport setup to update it`);
+        else if (!opened) this.report(`could not connect: ${problem}`);
+      }
+    } catch {
+      if (!opened) this.report(`cannot reach ${this.edge.host}: ${problem}`);
+    }
+    if (this.stopped) return;
+    // `yours` alone can be this agent's own last connection, which the edge still thinks is open.
+    const lost = status.agentConnected && (replaced || status.yours === false);
+    if (this.connectedBefore && lost && !(await this.move(status.yours !== false))) return;
+    this.reconnect();
+  }
+
+  /** Another agent serves this hostname. Returns whether this one found a new place. */
+  private async move(sameCheckout: boolean): Promise<boolean> {
+    const taken = this.edge.host;
+    if (!sameCheckout && this.options.relocate) {
+      try {
+        const next = new URL(await this.options.relocate());
+        if (this.stopped) return false;
+        if (next.host !== taken) {
+          this.edge = next;
+          this.connectedBefore = false;
+          this.paired = false;
+          this.attempt = 0;
+          this.log(`edgeport: another agent serves ${taken} now, moving to ${next.origin}`);
+        }
+        return true;
+      } catch (error) {
+        this.log(`edgeport: ${errorText(error)}`);
+      }
+    }
+    if (this.stopped) return false;
+    this.log(`edgeport: another agent${sameCheckout ? ' from this folder' : ''} serves ${taken} now, so this one stops`);
+    this.stop();
+    this.options.onReplaced?.();
+    return false;
   }
 
   private reconnect(): void {
     if (this.stopped) return;
     const delay = Math.min(10_000, 500 * 2 ** this.attempt++);
-    setTimeout(() => this.connect(), delay);
+    this.retryTimer = setTimeout(() => this.connect(), delay);
   }
 
   private resetStreams(): void {
@@ -253,7 +341,7 @@ export class Agent {
       if (existing === undefined) out[lower] = value;
       else out[lower] = Array.isArray(existing) ? [...existing, value] : [existing, value];
     }
-    out.host = this.options.hostHeader ?? this.edge.host;
+    out.host = this.hostHeader ?? this.edge.host;
     out['x-forwarded-host'] ??= this.edge.host;
     out['x-forwarded-proto'] ??= this.edge.protocol.replace(':', '');
     return out;
@@ -274,32 +362,100 @@ export class Agent {
     this.requests.set(id, request);
 
     request.on('response', (response) => {
-      this.responses.set(id, response);
-      const headers: HeaderList = [];
-      const raw = response.rawHeaders;
-      for (let i = 0; i < raw.length; i += 2) headers.push([raw[i]!, raw[i + 1]!]);
-      this.send(encode(Frame.ResponseHead, id, { status: response.statusCode ?? 502, statusText: response.statusMessage, headers }));
-
-      response.on('data', (chunk: Buffer) => {
-        this.send(encode(Frame.ResponseBody, id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)));
-        if ((this.socket?.bufferedAmount ?? 0) > HIGH_WATER) {
-          response.pause();
-          const wait = setInterval(() => {
-            if ((this.socket?.bufferedAmount ?? 0) < HIGH_WATER / 2 || !this.responses.has(id)) {
-              clearInterval(wait);
-              response.resume();
-            }
-          }, 25);
-        }
-      });
-      response.on('end', () => {
-        if (!this.responses.delete(id)) return;
-        this.requests.delete(id);
-        this.send(encode(Frame.ResponseEnd, id));
-      });
-      response.on('error', () => this.failStream(id, 'origin response failed'));
+      this.originDown = false;
+      if (response.statusCode === 403 && !this.hostHeader && (head.method === 'GET' || head.method === 'HEAD')) {
+        this.checkHostRefused(id, head, response);
+        return;
+      }
+      this.forwardResponse(id, response);
     });
-    request.on('error', (error) => this.failStream(id, `origin unreachable: ${error.message}`));
+    request.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNREFUSED' && this.requests.has(id)) this.answerOriginDown(id, head);
+      else this.failStream(id, `origin unreachable: ${errorText(error)}`);
+    });
+  }
+
+  /**
+   * Vite, Astro and webpack refuse hosts they do not know. Whoever runs this
+   * agent wants the preview open, so from then on the origin hears its own name.
+   */
+  private checkHostRefused(id: number, head: RequestHead, response: http.IncomingMessage): void {
+    this.responses.set(id, response);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const settle = () => {
+      response.off('data', read).off('end', settle).off('error', fail);
+      if (!this.responses.has(id)) return;
+      if (HOST_REFUSED.test(Buffer.concat(chunks).toString('latin1'))) {
+        this.responses.delete(id);
+        response.destroy();
+        this.hostHeader = `localhost${this.origin.port ? `:${this.origin.port}` : ''}`;
+        this.log(`edgeport: the dev server refuses ${this.edge.host}, so it gets Host: ${this.hostHeader} from now on (--host-header sets it)`);
+        this.startRequest(id, head);
+        this.requests.get(id)?.end();
+        return;
+      }
+      this.forwardResponse(id, response, chunks);
+    };
+    const read = (chunk: Buffer) => {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size >= 1024) settle();
+    };
+    const fail = () => this.failStream(id, 'origin response failed');
+    response.on('data', read).on('end', settle).on('error', fail);
+  }
+
+  /** Nothing listens on the origin's port: a page that comes back by itself instead of a bare error. */
+  private answerOriginDown(id: number, head: RequestHead): void {
+    this.requests.delete(id);
+    if (!this.originDown) this.log(`edgeport: nothing answers at ${this.origin.origin}. Is the dev server running?`);
+    this.originDown = true;
+    const html = head.method === 'GET' && head.headers.some(([name, value]) => name.toLowerCase() === 'accept' && value.includes('text/html'));
+    const body = html ? waitingPage(this.options.label ?? this.edge.hostname.split('.')[0]!, this.origin.host) : `edgeport: nothing answers at ${this.origin.origin}\n`;
+    this.send(encode(Frame.ResponseHead, id, {
+      status: 502,
+      statusText: 'Bad Gateway',
+      headers: [
+        ['content-type', `text/${html ? 'html' : 'plain'}; charset=utf-8`],
+        ['cache-control', 'no-store'],
+        [WAITING_HEADER, '1'],
+      ],
+    }));
+    if (head.method !== 'HEAD') this.send(encode(Frame.ResponseBody, id, new TextEncoder().encode(body)));
+    this.send(encode(Frame.ResponseEnd, id));
+  }
+
+  /** Passes a response on. `read` is what was already taken from it; it may have ended. */
+  private forwardResponse(id: number, response: http.IncomingMessage, read: Buffer[] = []): void {
+    this.responses.set(id, response);
+    const headers: HeaderList = [];
+    const raw = response.rawHeaders;
+    for (let i = 0; i < raw.length; i += 2) headers.push([raw[i]!, raw[i + 1]!]);
+    this.send(encode(Frame.ResponseHead, id, { status: response.statusCode ?? 502, statusText: response.statusMessage, headers }));
+
+    const pass = (chunk: Buffer) => this.send(encode(Frame.ResponseBody, id, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)));
+    read.forEach(pass);
+    response.on('data', (chunk: Buffer) => {
+      pass(chunk);
+      if ((this.socket?.bufferedAmount ?? 0) > HIGH_WATER) {
+        response.pause();
+        const wait = setInterval(() => {
+          if ((this.socket?.bufferedAmount ?? 0) < HIGH_WATER / 2 || !this.responses.has(id)) {
+            clearInterval(wait);
+            response.resume();
+          }
+        }, 25);
+      }
+    });
+    const end = () => {
+      if (!this.responses.delete(id)) return;
+      this.requests.delete(id);
+      this.send(encode(Frame.ResponseEnd, id));
+    };
+    if (response.readableEnded) end();
+    else response.on('end', end);
+    response.on('error', () => this.failStream(id, 'origin response failed'));
   }
 
   /** Fetch each path once from the origin and discard it, a few at a time. */
@@ -318,7 +474,7 @@ export class Agent {
               hostname: this.origin.hostname,
               port: this.origin.port || undefined,
               path,
-              headers: { host: this.options.hostHeader ?? this.edge.host, accept: '*/*' },
+              headers: { host: this.hostHeader ?? this.edge.host, accept: '*/*' },
               agent: false,
             },
             (response) => {

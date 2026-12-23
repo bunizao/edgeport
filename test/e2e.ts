@@ -185,7 +185,7 @@ check('a restarted agent with the saved session keeps pairing and messages', res
 restarted.stop();
 await Bun.sleep(500);
 
-const replacement = new Agent({ ...settings, edge: EDGE, info: false });
+const replacement = new Agent({ ...settings, hostHeader: undefined, edge: EDGE, info: false });
 replacement.start();
 await Bun.sleep(1000);
 const fresh = await fetch(`${EDGE}/_edgeport/info`, { headers: { cookie } }).then((response) => response.json()) as {
@@ -195,7 +195,57 @@ check('a replacement agent starts with an empty panel', fresh.agentConnected && 
 check('the prior session cookie is refused', (await panelPost({ cookie, origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
 check('the prior session pairing link is refused', (await redeem(stalePair!)).status === 410);
 check('the prior session inbox is cleared', (await agentPost({ inbox: {} })).messages?.length === 0);
+
+const picky = await fetch(`${EDGE}/picky`);
+check('a dev server that refuses the host gets its own name', picky.status === 200 && (await picky.text()) === 'welcome', picky.status);
+const forbidden = await fetch(`${EDGE}/private`);
+check('any other 403 passes through', forbidden.status === 403 && (await forbidden.text()) === 'members only');
 replacement.stop();
+
+// Two agents for one hostname: the older one gives way instead of throwing the
+// newer one out. The edge takes about ten seconds to tell it, so both cases run
+// at once, on two hostnames.
+const giveWay = async (edge: string, sameFolder: boolean) => {
+  let gaveWay = 0;
+  const session = crypto.randomUUID();
+  const contender = (own: string) => new Agent({ ...settings, edge, session: own, info: false, log: () => {}, onReplaced: () => gaveWay++ });
+  const older = contender(sameFolder ? session : crypto.randomUUID());
+  older.start();
+  await Bun.sleep(700);
+  const newer = contender(session);
+  newer.start();
+  for (let i = 0; i < 40 && !gaveWay; i++) await Bun.sleep(500);
+  await Bun.sleep(1500);
+  const state = await fetch(`${edge}/_edgeport/connect`, { headers: { authorization: `Bearer ${SECRET}`, 'x-edgeport-session': session } }).then((r) => r.json()) as any;
+  newer.stop();
+  older.stop();
+  return { gaveWay, connected: state.agentConnected, yours: state.yours };
+};
+if (local) {
+  const [stranger, twin] = await Promise.all([giveWay(EDGE, false), giveWay(EDGE.replace('127.0.0.1', 'localhost'), true)]);
+  check('an older agent gives way to a newer one', stranger.gaveWay === 1 && stranger.connected && stranger.yours, stranger);
+  check('so does an older agent of the same folder', twin.gaveWay === 1 && twin.connected, twin);
+}
+
+const lines: string[] = [];
+const watched = (options: object) => new Agent({ ...settings, edge: EDGE!, info: false, log: (line) => lines.push(line), ...options });
+const stranger = watched({ secret: 'not-the-secret' });
+stranger.start();
+await Bun.sleep(2500);
+stranger.stop();
+check('a refused secret is named, once', lines.length === 1 && lines[0]!.includes('refuses EDGEPORT_SECRET'), lines);
+
+const early = watched({ origin: 'http://localhost:9' });
+early.start();
+await Bun.sleep(700);
+const waiting = await fetch(`${EDGE}/page`, { headers: navigationHeaders });
+const waitingHtml = await waiting.text();
+const waitingScript = await fetch(`${EDGE}/entry.js`);
+const waitingHead = await fetch(`${EDGE}/page`, { method: 'HEAD' });
+check('a dev server that is not there gets a page that waits for it', waiting.status === 502 && waitingHtml.includes('Waiting for the dev server') && waitingHtml.includes('data-edgeport-panel'), waitingHtml.slice(0, 300));
+check('other requests to it say so too', waitingScript.status === 502 && !(await waitingScript.text()).includes('<') && waitingHead.headers.get('x-edgeport-waiting') === '1');
+check('its owner reads it once', lines.filter((line) => line.includes('Is the dev server running?')).length === 1, lines);
+early.stop();
 
 if (local) {
   const disabledEdge = await startEdge('off');
