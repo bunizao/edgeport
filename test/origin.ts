@@ -14,6 +14,12 @@ export function startOrigin(port = 0) {
         return new Response('upgrade failed', { status: 400 });
       }
       if (url.pathname === '/page') return new Response('<!doctype html><html><head><meta charset="utf-8"><title>Page</title></head><body>hi</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      // Answers like Vite does to a host it does not know.
+      if (url.pathname === '/picky') {
+        if (req.headers.get('host')?.startsWith('localhost')) return new Response('welcome');
+        return new Response('Blocked request. This host ("x") is not allowed.', { status: 403 });
+      }
+      if (url.pathname === '/private') return new Response('members only', { status: 403 });
       if (url.pathname === '/hello') {
         return Response.json({
           host: req.headers.get('host'), cfRay: req.headers.get('cf-ray'), xfh: req.headers.get('x-forwarded-host'), query: url.search,

@@ -7,7 +7,7 @@ import { AGENT_PATH, EDGEPORT_VERSION } from './protocol';
 import { bundledWorker, setup } from './setup';
 import { prepareSockets } from './socket';
 import { TOKEN_URL } from './cloudflare';
-import { defaultLabel, resolveEdge } from './name';
+import { defaultLabel, isWildcardEdge, resolveEdge } from './name';
 import { loadSession, sessionFile } from './session';
 
 const usage = `edgeport ${EDGEPORT_VERSION}: expose a local dev server at your own Cloudflare hostname
@@ -44,7 +44,8 @@ run options:
                          https://*-preview.example.com, the agent fills in its name
   --label <name>         name for a wildcard edge (default: git branch); taken names
                          get -2, -3, ...
-  --host-header <host>   Host header for the dev server, e.g. localhost:4321
+  --host-header <host>   Host header for the dev server, e.g. localhost:4321; without it
+                         a dev server that refuses the preview's host gets localhost
   --no-info              don't report git and GitHub status to the panel
   --no-pair              don't print a pairing link on start
   --fallback <url>       https URL the offline page links to while the agent is down,
@@ -108,7 +109,8 @@ const fail = (message: string): never => {
   else process.stderr.write(`edgeport: ${message}\n\nRun edgeport --help for usage.\n`);
   process.exit(2);
 };
-const toOrigin = (raw: string) => (/^\d+$/.test(raw) ? `http://127.0.0.1:${raw}` : raw);
+// localhost, not 127.0.0.1: Vite and others may listen on ::1 alone, and this tries both.
+const toOrigin = (raw: string) => (/^\d+$/.test(raw) ? `http://localhost:${raw}` : raw);
 
 const envFile = values['env-path'] ?? '.env.local';
 await prepareSockets();
@@ -204,8 +206,12 @@ if (values.fallback) {
   fallback = url!.href;
 }
 const saved = loadSession(sessionFile({ cwd: process.cwd(), edge: edgeTemplate, label }), values['new-session']);
-const edge = await resolveEdge(edgeTemplate, { label, secret, session: saved.session }).catch((error: Error) => fail(error.message));
-if (json) process.stdout.write(`${JSON.stringify({ event: 'edge', url: edge, at: new Date().toISOString() })}\n`);
+const findEdge = () => resolveEdge(edgeTemplate, { label, secret, session: saved.session });
+const sayEdge = (url: string) => {
+  if (json) process.stdout.write(`${JSON.stringify({ event: 'edge', url, at: new Date().toISOString() })}\n`);
+};
+const edge = await findEdge().catch((error: Error) => fail(error.message));
+sayEdge(edge);
 
 const log = json
   ? (line: string) => process.stdout.write(`${JSON.stringify({ event: 'log', message: line.replace(/^edgeport: /, ''), at: new Date().toISOString() })}\n`)
@@ -223,6 +229,14 @@ const agent = new Agent({
   session: saved.session,
   fallback,
   log,
+  relocate: isWildcardEdge(edgeTemplate)
+    ? async () => {
+        const next = await findEdge();
+        sayEdge(next);
+        return next;
+      }
+    : undefined,
+  onReplaced: () => process.exit(1),
 });
 agent.start();
 

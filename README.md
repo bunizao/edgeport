@@ -59,7 +59,7 @@ edgeport pair                  new one-time link to message the agent from a bro
 | `--access you@x.com,@x.com` | private: Cloudflare Access sign-in for these emails or domains (`--no-access` to undo) |
 | `--host "*-dev.example.com"` | wildcard: every agent serves `<branch>-dev.example.com` on its own (last segment of the git branch), so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Keep the `*` in a name one level below your domain, which the free certificate covers |
 | `--route` | send an existing DNS hostname's traffic to the Worker |
-| `--host-header localhost:4321` | for dev servers that reject other hosts (Vite `allowedHosts`) |
+| `--host-header localhost:4321` | the `Host` your dev server hears. Without it that is the preview's hostname, or `localhost` once the dev server refuses that (Vite and Astro do) |
 | `--fallback https://...` | link the offline page to another build, e.g. the branch's last deploy |
 | `--new-session` | forget browsers paired with earlier runs (a restarted agent keeps them by default) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
@@ -107,6 +107,10 @@ Cloudflare Access credentials at the edge.
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. Learning is limited to recent pages and
   successful JavaScript responses. `setup --first-load off` disables it.
+- **When the dev server is down:** the preview waits for it and opens by itself
+  once it answers, so the order you start things in does not matter.
+- **One agent per hostname:** the newest wins. An older one moves to a free name
+  on a wildcard, and stops otherwise.
 - **When the agent is down:** the preview shows a "paused" page with when
   it was last live and the last commit, and reloads by itself once the agent
   is back. `--fallback <url>` adds a link to another build, such as the

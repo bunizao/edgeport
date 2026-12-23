@@ -61,8 +61,10 @@ Run these in the project's folder.
    ```sh
    npx @bunizao/edgeport <port>
    ```
-   Add `--host-header localhost:<port>` when the dev server rejects unknown
-   hosts (Vite's `server.allowedHosts`, Astro, webpack-dev-server). If the
+   The order does not matter: the page waits until the dev server answers. A
+   dev server that rejects unknown hosts (Vite's `server.allowedHosts`, Astro,
+   webpack-dev-server) hears `localhost` from then on; `--host-header` sets
+   another name. If the
    project deploys branch builds somewhere, pass `--fallback <url>` so the
    offline page links there while the agent is down. If the
    project already has a script for this, use it. With `--json` it logs one
@@ -112,7 +114,9 @@ When upgrading edgeport, rerun step 1 before starting the newer CLI.
 | Symptom | Cause and fix |
 | --- | --- |
 | `setup` reports an existing DNS record | Choose an unused hostname, or use `--route` with the person's go-ahead to replace its current traffic |
-| Page loads but HMR keeps reconnecting, or `Invalid Host header` | Add `--host-header localhost:<port>` |
+| Page loads but HMR keeps reconnecting | Add `--host-header localhost:<port>` |
+| "Waiting for the dev server" | Nothing answers on the port given to the agent: start the dev server, or pass its real port |
+| The agent stops with "another agent serves ..." | A newer agent took the hostname. Use a wildcard host, or `--label`, to run both |
 | Agent cannot connect behind a proxy | Check `HTTPS_PROXY` is set and the edge host is not in `NO_PROXY` |
 | First load is slow | Expected once per page: later loads use learned preloads |
 | Browser gets the edgeport "Sign-in required" 403 | The Access application's AUD tag does not match: rerun `setup --access ...` |
@@ -144,6 +148,8 @@ When upgrading edgeport, rerun step 1 before starting the newer CLI.
   installed does it. Take the newest major version; if something holds it
   back, say what in `.github/dependabot.yml`. Say in the pull request what the
   package is for.
+- `src/origin-help.ts` holds what the agent says when the dev server or the edge
+  refuses it; `src/status-page.ts` is the page both the agent and the Worker show.
 - `src/session.ts` saves the agent's session id so restarts keep pairings.
 - Releases: bump `version` in `package.json`, then publish a GitHub release
   tagged `v<version>`; the Release workflow publishes to npm.

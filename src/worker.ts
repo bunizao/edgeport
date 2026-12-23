@@ -23,6 +23,7 @@ import {
   PING_TEXT,
   PONG_TEXT,
   PROTOCOL_VERSION,
+  REPLACED_REASON,
   decode,
   encode,
   isOriginPath,
@@ -36,6 +37,7 @@ import {
 } from './protocol';
 import { CLIENT_COOKIE, PreloadLearner, enhanceHtml, isHtmlNavigation } from './first-load';
 import { panelScript } from './panel';
+import { escapeHtml, statusPage } from './status-page';
 import { PAIR_CODE_TTL_MS, PAIR_COOKIE, PAIR_PATH, accessIdentity, pairedBrowser, pairCookie, randomCode, sameOriginWrite } from './pairing';
 import { ACCESS_ASSERTION, ACCESS_COOKIE, AccessVerifier, accessConfig, forbidden, type AccessSettings } from './access';
 
@@ -391,7 +393,7 @@ export class Relay extends DurableObject<Env> {
 
     const pair = new WebSocketPair();
     await this.ctx.blockConcurrencyWhile(async () => {
-      for (const old of this.ctx.getWebSockets('agent')) old.close(1012, 'replaced by a newer agent');
+      for (const old of this.ctx.getWebSockets('agent')) old.close(1012, REPLACED_REASON);
       this.dropAllStreams('agent replaced');
 
       if (this.env.EDGEPORT_PANEL !== 'off') {
@@ -756,10 +758,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   ]);
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
 /** Only plain https URLs are linked from the public offline page. */
 export function fallbackUrl(raw: string | null | undefined): string | undefined {
   if (!raw || raw.length > 2048 || !URL.canParse(raw)) return undefined;
@@ -785,19 +783,17 @@ export function offlinePage(state: { label: string; info?: AgentInfo; fallback?:
     ? `<p><a class="go" href="${escapeHtml(state.fallback)}">Open the last deployed build</a></p><p class="note">It shows pushed commits only, without live reload.</p>`
     : '';
   return new Response(
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      `<title>[${escapeHtml(state.label)}] paused</title><meta name="color-scheme" content="light dark">` +
-      '<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;box-sizing:border-box}' +
-      'main{max-width:30rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.5rem 0;color:color-mix(in srgb,currentColor 70%,transparent)}' +
-      'code{font-size:.9em}.go{display:inline-block;margin-top:.75rem;padding:.55rem .95rem;border-radius:.6rem;background:CanvasText;color:Canvas;text-decoration:none;font-weight:500}' +
-      '.note{font-size:.875rem}.wait{font-size:.875rem;margin-top:1.5rem}</style>' +
-      `<main><h1>${escapeHtml(state.label)} is paused</h1>` +
-      '<p>The dev server behind this preview is not running, usually because its machine went to sleep. It comes back here on its own once the agent restarts.</p>' +
-      lines.map((line) => `<p>${line}</p>`).join('') +
-      fallback +
-      '<p class="wait">Checking again every few seconds…</p></main>' +
-      // Poll quietly and reload only once the agent is back.
-      '<script>setInterval(()=>fetch(location.href,{method:"HEAD",cache:"no-store"}).then(r=>{if(r.headers.get("x-edgeport-offline")!=="1")location.reload()},()=>{}),5000)</script>',
+    statusPage({
+      title: `[${state.label}] paused`,
+      heading: `${state.label} is paused`,
+      body:
+        '<p>The dev server behind this preview is not running, usually because its machine went to sleep. It comes back here on its own once the agent restarts.</p>' +
+        lines.map((line) => `<p>${line}</p>`).join('') +
+        fallback +
+        '<p class="wait">Checking again every few seconds…</p>',
+      waitWhile: OFFLINE_HEADER,
+      everyMs: 5000,
+    }),
     {
       status: 503,
       headers: {
