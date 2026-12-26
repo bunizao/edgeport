@@ -16,8 +16,14 @@ export const REPLACED_REASON = 'replaced by a newer agent';
 export const AGENT_SESSION_HEADER = 'x-edgeport-session';
 /** Optional, agent -> edge: an https URL the offline page links to while no agent is connected. */
 export const FALLBACK_HEADER = 'x-edgeport-fallback';
+/**
+ * Optional, agent -> edge: this agent can batch. An edge that reads batches
+ * answers with a BatchOk frame, and the agent sends none before it. So either
+ * side may be older than the other, and the protocol version stays.
+ */
+export const BATCH_HEADER = 'x-edgeport-batch';
 /** Package version; the edge reports it so `edgeport doctor` can spot a stale Worker. */
-export const EDGEPORT_VERSION = '0.4.0';
+export const EDGEPORT_VERSION = '0.5.0';
 /** Header on every response the edge itself produces. */
 export const EDGE_HEADER = 'x-edgeport';
 
@@ -45,6 +51,10 @@ export const Frame = {
   Warm: 13,
   // agent -> edge, stream 0: JSON AgentInfo for the preview panel
   Info: 14,
+  // agent -> edge, stream 0: several frames in one message (joinFrames)
+  Batch: 15,
+  // edge -> agent, stream 0: this edge reads batches
+  BatchOk: 16,
 } as const;
 export type Frame = (typeof Frame)[keyof typeof Frame];
 
@@ -126,6 +136,35 @@ export function decode(data: ArrayBuffer | Uint8Array): DecodedFrame {
   if (bytes.byteLength < 5) throw new Error('edgeport: short frame');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return { type: bytes[0] as Frame, id: view.getUint32(1, false), payload: bytes.subarray(5) };
+}
+
+/** One Batch frame out of several frames, each after its length (uint32, big endian). */
+export function joinFrames(frames: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  let size = 5;
+  for (const frame of frames) size += 4 + frame.byteLength;
+  const batch = new Uint8Array(size);
+  const view = new DataView(batch.buffer);
+  batch[0] = Frame.Batch;
+  let at = 5;
+  for (const frame of frames) {
+    view.setUint32(at, frame.byteLength, false);
+    batch.set(frame, at + 4);
+    at += 4 + frame.byteLength;
+  }
+  return batch;
+}
+
+/** The frames in a Batch frame's payload, as views into it. */
+export function splitFrames(payload: Uint8Array): Uint8Array[] {
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const frames: Uint8Array[] = [];
+  for (let at = 0; at < payload.byteLength; ) {
+    const size = at + 4 <= payload.byteLength ? view.getUint32(at, false) : Infinity;
+    if (at + 4 + size > payload.byteLength) throw new Error('edgeport: short batch');
+    frames.push(payload.subarray(at + 4, at + 4 + size));
+    at += 4 + size;
+  }
+  return frames;
 }
 
 export function text(payload: Uint8Array): string {

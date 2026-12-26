@@ -12,6 +12,7 @@ import { qrSvg } from './qr';
 import {
   AGENT_PATH,
   AGENT_SESSION_HEADER,
+  BATCH_HEADER,
   FALLBACK_HEADER,
   INFO_PATH,
   QR_PATH,
@@ -29,6 +30,7 @@ import {
   isOriginPath,
   json,
   sendableCloseCode,
+  splitFrames,
   text,
   type HeaderList,
   type ResponseHead,
@@ -138,6 +140,8 @@ interface PanelState {
   messages: Message[];
   inbox: InboxMessage[];
   pairs: { code: string; expires: number }[];
+  /** Whether a browser has opened a pairing link of this session. Missing in panels of older edges. */
+  paired?: boolean;
 }
 
 interface ClientAttachment {
@@ -285,7 +289,9 @@ export class Relay extends DurableObject<Env> {
           });
           return messages ? panelJson({ ok: true, messages }) : panelError('agent session ended', 409);
         }
-        if (Date.now() >= deadline) return panelJson({ ok: true, messages: [] });
+        // Nobody can write, and no link is out: waiting would be for nothing.
+        const nobody = panel.paired === false && !panel.pairs.some((pair) => pair.expires > Date.now());
+        if (nobody || Date.now() >= deadline) return panelJson({ ok: true, messages: [], ...(nobody ? { paired: false } : {}) });
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
@@ -315,6 +321,7 @@ export class Relay extends DurableObject<Env> {
       const index = panel.pairs.findIndex((pair) => pair.code === code && pair.expires > now);
       if (index < 0) return undefined;
       panel.pairs.splice(index, 1);
+      panel.paired = true;
       return true;
     });
     if (!redeemed) return panelError('pairing link expired or already used', 410);
@@ -400,7 +407,7 @@ export class Relay extends DurableObject<Env> {
         const panel = await this.ctx.storage.get<PanelState>(PANEL_KEY);
         if (panel?.session !== session) {
           this.recentWrites = [];
-          await this.ctx.storage.put(PANEL_KEY, { session, messages: [], inbox: [], pairs: [] } satisfies PanelState);
+          await this.ctx.storage.put(PANEL_KEY, { session, messages: [], inbox: [], pairs: [], paired: false } satisfies PanelState);
           await this.ctx.storage.delete(['info', 'messages', 'inbox']);
         }
       }
@@ -408,6 +415,7 @@ export class Relay extends DurableObject<Env> {
       pair[1].serializeAttachment(session);
       await this.ctx.storage.put(OFFLINE_KEY, { fallback: fallbackUrl(request.headers.get(FALLBACK_HEADER)) } satisfies OfflineState);
     });
+    if (request.headers.get(BATCH_HEADER)) pair[1].send(encode(Frame.BatchOk, 0));
     if (this.env.EDGEPORT_FIRST_LOAD !== 'off') {
       this.ctx.waitUntil(this.learner.discardLegacyPageBatch().catch(() => {}));
       const warm = await this.learner.warmList();
@@ -503,9 +511,14 @@ export class Relay extends DurableObject<Env> {
     }
   }
 
-  private async onAgentFrame(ws: WebSocket, data: ArrayBuffer): Promise<void> {
+  private async onAgentFrame(ws: WebSocket, data: ArrayBuffer | Uint8Array): Promise<void> {
     const { type, id, payload } = decode(data);
     switch (type) {
+      case Frame.Batch: {
+        // Not awaited one by one: only Info waits, and the frames after it must not.
+        await Promise.all(splitFrames(payload).map((frame) => this.onAgentFrame(ws, frame)));
+        return;
+      }
       case Frame.Info: {
         if (this.env.EDGEPORT_PANEL === 'off' || payload.length > MAX_PANEL_INFO_BYTES) return;
         const session = this.agentSession(ws);
