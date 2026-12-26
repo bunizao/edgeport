@@ -178,7 +178,7 @@ if (command === 'setup') {
 const envEdgeTrusted = typeof Bun === 'undefined' || process.execArgv.includes('--no-env-file');
 const files = stateFiles();
 if (command === 'down') {
-  const stopped = down(files);
+  const stopped = await down(files);
   if (json) process.stdout.write(`${JSON.stringify({ ok: true, stopped })}\n`);
   else process.stdout.write(stopped ? 'stopped\n' : 'nothing was running\n');
   process.exit(0);

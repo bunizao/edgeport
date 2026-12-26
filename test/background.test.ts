@@ -9,15 +9,17 @@ const dir = mkdtempSync(join(tmpdir(), 'edgeport-up-'));
 const files = stateFiles(dir, join(dir, 'state'));
 const port = 20_000 + Math.floor(Math.random() * 20_000);
 const origin = `http://localhost:${port}`;
-afterAll(() => {
-  down(files);
+afterAll(async () => {
+  await down(files);
   rmSync(dir, { recursive: true, force: true });
 });
 
 const serverFile = join(dir, 'server.mjs');
 writeFileSync(serverFile, `import http from 'node:http';
 http.createServer((request, response) => { response.statusCode = request.url === '/broken' ? 500 : 200; response.end('ok'); }).listen(${port});
-console.log('noise'); console.log('noise'); console.log('listening');`);
+console.log('noise'); console.log('noise'); console.log('listening');
+// Slow to stop, like one with files to close.
+process.on('SIGTERM', () => setTimeout(process.exit, 400));`);
 // Stands in for the agent: says where it serves, then stays.
 const agentFile = join(dir, 'agent.ts');
 writeFileSync(agentFile, `import { noteRunning } from ${JSON.stringify(join(import.meta.dir, '../src/background.ts'))};
@@ -37,19 +39,18 @@ test('a page that fails is a failure, with the log', async () => {
   expect(result.ok ? '' : result.log).toBe('noise\nlistening');
 });
 
-test('down stops both', async () => {
-  expect(down(files)).toBe(true);
-  await Bun.sleep(300);
+test('down stops both, and waits until they are gone', async () => {
+  expect(await down(files)).toBe(true);
   expect(await fetch(origin).then(() => 'answers', () => 'gone')).toBe('gone');
   expect(findRunning(files)).toBeUndefined();
-  expect(down(files)).toBe(false);
+  expect(await down(files)).toBe(false);
 });
 
 test('a dev server that dies ends the wait', async () => {
   const result = await up({ ...options, server: [process.execPath, '-e', 'console.error("port taken"); process.exit(3)'] });
   expect(result).toMatchObject({ ok: false, error: 'the dev server stopped with exit code 3' });
   expect(result.ok ? '' : result.log).toContain('port taken');
-  down(files);
+  await down(files);
 });
 
 test('a number that belongs to another process now is left alone', async () => {
@@ -57,7 +58,7 @@ test('a number that belongs to another process now is left alone', async () => {
   writeFileSync(files.started, JSON.stringify([{ name: 'the agent', pid: other.pid, born: 'Thu Jan  1 00:00:00 1970' }]));
   writeFileSync(files.running, JSON.stringify({ pid: other.pid, born: 'Thu Jan  1 00:00:00 1970', edge: 'https://x.example.com', origin, session: 'x' }));
   expect(findRunning(files)).toBeUndefined();
-  expect(down(files)).toBe(false);
+  expect(await down(files)).toBe(false);
   await Bun.sleep(100);
   expect(other.exitCode ?? other.signalCode).toBeNull();
   other.kill();

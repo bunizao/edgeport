@@ -190,18 +190,31 @@ function readText(file: string): string {
   }
 }
 
-/** Stops what `up` started, or a lone agent. Returns whether anything ran. */
-export function down(files: StateFiles): boolean {
+/**
+ * Stops what `up` started, or a lone agent, and waits until it is gone, so that
+ * an `up` right after finds the port free. Returns whether anything ran.
+ */
+export async function down(files: StateFiles, graceMs = 5_000): Promise<boolean> {
   const started = (read<Started>(files.started) ?? []).filter(alive);
-  const agent = findRunning(files)?.pid;
-  for (const { pid } of started) {
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      // it ended meanwhile
+  const agent = findRunning(files);
+  // What `up` started leads a process group of its own.
+  const targets: [Process, number][] = started.map((one) => [one, -one.pid]);
+  if (agent && !started.some(({ pid }) => pid === agent.pid)) targets.push([agent, agent.pid]);
+  const left = () => targets.filter(([one]) => alive(one));
+  const send = (signal: NodeJS.Signals) => {
+    for (const [, id] of left()) {
+      try {
+        process.kill(id, signal);
+      } catch {
+        // it ended meanwhile
+      }
     }
+  };
+  send('SIGTERM');
+  for (const until = Date.now() + graceMs; left().length && Date.now() < until; ) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  if (agent && !started.some(({ pid }) => pid === agent)) process.kill(agent, 'SIGTERM');
+  send('SIGKILL');
   rmSync(files.started, { force: true });
-  return started.length > 0 || agent !== undefined;
+  return targets.length > 0;
 }
