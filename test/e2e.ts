@@ -69,6 +69,20 @@ let rest = '';
 for (;;) { const r = await reader.read(); if (r.done) break; rest += new TextDecoder().decode(r.value); }
 check("response streams incrementally", firstAt < 800 && rest.includes("chunk2"), { firstAt, rest });
 
+// What Cloudflare counts: messages from the agent to the edge.
+const countMessages = async (run: () => Promise<unknown>) => {
+  const send = WebSocket.prototype.send;
+  let count = 0;
+  WebSocket.prototype.send = function (this: WebSocket, data: any) {
+    if (this.url.includes('/_edgeport/connect') && typeof data !== 'string') count++;
+    return send.call(this, data);
+  };
+  await run().finally(() => (WebSocket.prototype.send = send));
+  return count;
+};
+const together = await countMessages(() => Promise.all(Array.from({ length: 30 }, () => fetch(`${EDGE}/entry.js`).then((response) => response.text()))));
+check('30 small responses take fewer than 30 messages', together > 0 && together < 30, together);
+
 const big = await fetch(`${EDGE}/big`);
 const bigBuf = new Uint8Array(await big.arrayBuffer());
 check('5 MB body intact', bigBuf.length === 5 * 1024 * 1024 && bigBuf.every((b) => b === 7), bigBuf.length);
@@ -109,6 +123,8 @@ check('say needs the secret', unsaid.status === 401, unsaid.status);
 const agentPost = (body: object) => fetch(`${EDGE}/_edgeport/connect`, { method: 'POST', headers: { authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json() as Promise<{ url?: string; messages?: { text: string }[] }>);
 const panelPost = (headers: Record<string, string>) => fetch(`${EDGE}/_edgeport/info`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ text: 'make the header blue' }) });
 check('panel write refused without pairing', (await panelPost({ origin: EDGE, 'x-edgeport-panel': '1' })).status === 403);
+const unread = (await agentPost({ inbox: { wait: 20 } })) as { paired?: boolean };
+check('an inbox that nobody can write to answers at once and says so', unread.paired === false, unread);
 const { url: pairUrl } = await agentPost({ pair: true });
 const redeem = (url: string) => fetch(url.replace(/^https?:\/\/[^/]+/, EDGE!), { redirect: 'manual' });
 const redemptions = await Promise.all([redeem(pairUrl!), redeem(pairUrl!)]);

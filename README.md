@@ -48,7 +48,9 @@ CLOUDFLARE_API_TOKEN is in the environment.
 ```text
 edgeport setup --host <host>   deploy and configure (add --dry-run to preview)
 edgeport doctor                check every link, print a fix for the broken one
-edgeport <port|url>            run the agent next to your dev server
+edgeport up <port> [-- <cmd>]  start agent (and dev server) in the background, print the URL
+edgeport down                  stop them
+edgeport <port|url>            run the agent in the foreground
 edgeport say "<message>"       show a message in the preview panel
 edgeport inbox [--wait 20]     read messages sent from the panel
 edgeport pair                  new one-time link to message the agent from a browser
@@ -60,12 +62,13 @@ edgeport pair                  new one-time link to message the agent from a bro
 | `--host "*-dev.example.com"` | wildcard: every agent serves `<branch>-dev.example.com` on its own (last segment of the git branch), so parallel branches and sessions each get a URL with no further setup (`--label` picks another name). Keep the `*` in a name one level below your domain, which the free certificate covers |
 | `--route` | send an existing DNS hostname's traffic to the Worker |
 | `--host-header localhost:4321` | the `Host` your dev server hears. Without it that is the preview's hostname, or `localhost` once the dev server refuses that (Vite and Astro do) |
+| `--path /blog` | `up`: the page to wait for and print |
 | `--fallback https://...` | link the offline page to another build, e.g. the branch's last deploy |
 | `--new-session` | forget browsers paired with earlier runs (a restarted agent keeps them by default) |
 | `--json` | machine-readable output; exit code 0 ok, 1 failed |
 
 Each hostname gets its own relay, so one Worker serves all your projects.
-`edgeport --help` lists everything.
+`edgeport <command> --help` lists the rest.
 
 ## How it works
 
@@ -103,6 +106,12 @@ Cloudflare Access credentials at the edge.
   (uncaught, rejected promises, `console.error`) can be attached in one click.
   The QR button opens the page on a phone, already paired. `Alt+.` opens and
   closes the panel; drag the pill to any corner and it stays there.
+- **Cheap on Cloudflare:** frames that leave the agent within a few milliseconds
+  share one message, so a page of a hundred modules takes tens of messages, not
+  hundreds. The panel's status is sent only when it changes.
+- **Made for coding agents:** `up` returns once the page answers, prints two
+  lines, and starts only what is missing when run again. The other commands find
+  the running preview by themselves.
 - **First loads:** the edge learns each page's modules and adds
   `modulepreload` links next time, warms a restarted dev server, and shows a
   small loading hint on slow loads. Learning is limited to recent pages and

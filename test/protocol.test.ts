@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Frame, decode, encode, json, sendableCloseCode, text } from '../src/protocol';
+import { Frame, decode, encode, joinFrames, json, sendableCloseCode, splitFrames, text } from '../src/protocol';
 import { proxyFor } from '../src/socket';
 import { originSocketUrl } from '../src/agent';
 
@@ -24,6 +24,15 @@ describe('frames', () => {
 
   test('rejects short frames', () => {
     expect(() => decode(new Uint8Array(3))).toThrow();
+  });
+
+  test('several frames travel as one and come apart in order', () => {
+    const frames = [encode(Frame.ResponseHead, 1, { status: 200 }), encode(Frame.ResponseBody, 1, new Uint8Array(70_000).fill(7)), encode(Frame.ResponseEnd, 1)];
+    const batch = decode(joinFrames(frames));
+    expect(batch).toMatchObject({ type: Frame.Batch, id: 0 });
+    expect(splitFrames(batch.payload).map((frame) => [...frame])).toEqual(frames.map((frame) => [...frame]));
+    expect(() => splitFrames(batch.payload.subarray(0, batch.payload.byteLength - 1))).toThrow();
+    expect(() => splitFrames(new Uint8Array(2))).toThrow();
   });
 });
 

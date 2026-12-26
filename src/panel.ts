@@ -295,7 +295,7 @@ function render(){
       if(withErrs&&errs.length)h+='<span class="chip"><span class="dot bad"></span><span>'+(errs.length===1?'1 error':errs.length+' errors')+'</span><button type="button" data-a="unerr" aria-label="Remove errors">'+I.x+'</button></span>';
       h+='</div>'}
     h+='<button class="pick" type="button" data-a="pick" aria-label="Point at an element" title="Point at an element">'+I.target+'</button><textarea rows="1" maxlength="2000" placeholder="Message the agent" aria-label="Message the agent"></textarea><button class="send" type="submit" aria-label="Send">'+I.up+'</button></form><div class="err" hidden></div>'}
-  else if(s.info)h+='<div class="hint">To message the agent from this browser, run <code>edgeport pair</code> next to it.</div>';
+  else if(s.info)h+='<div class="hint">To message the agent from this browser, ask it for a pairing link.</div>';
   paint(h,msgs);
 }
 function paint(h,msgs){

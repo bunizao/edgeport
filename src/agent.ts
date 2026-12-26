@@ -10,6 +10,7 @@ import https from 'node:https';
 import {
   AGENT_PATH,
   AGENT_SESSION_HEADER,
+  BATCH_HEADER,
   FALLBACK_HEADER,
   Frame,
   HOP_BY_HOP,
@@ -19,6 +20,7 @@ import {
   decode,
   encode,
   isOriginPath,
+  joinFrames,
   json,
   sendableCloseCode,
   text,
@@ -56,6 +58,8 @@ export interface AgentOptions {
   log?: (line: string) => void;
   /** Finds another hostname when a different agent serves this one. Without it the agent stops. */
   relocate?: () => Promise<string>;
+  /** Called each time the edge has accepted the agent, with the address it serves. */
+  onConnected?: (edge: string) => void;
   /** Called when the agent gives up because another one serves its hostname. */
   onReplaced?: () => void;
 }
@@ -70,6 +74,13 @@ const INFO_INTERVAL_MS = 30_000;
 
 const PING_INTERVAL_MS = 20_000;
 const HIGH_WATER = 4 * 1024 * 1024;
+
+/**
+ * Cloudflare counts every message the edge receives, and a small response is
+ * three frames. Frames that come within a few milliseconds share one message.
+ */
+const BATCH_MS = 4;
+const BATCH_BYTES = 256 * 1024;
 
 export function originSocketUrl(origin: URL, target: string): URL {
   const query = target.indexOf('?');
@@ -100,6 +111,11 @@ export class Agent {
   private connectedBefore = false;
   private lastProblem = '';
   private originDown = false;
+  private batches = false;
+  private queue: Uint8Array<ArrayBuffer>[] = [];
+  private queued = 0;
+  private flushTimer?: ReturnType<typeof setTimeout>;
+  private lastInfo = '';
   private readonly log: (line: string) => void;
 
   constructor(private readonly options: AgentOptions) {
@@ -137,6 +153,7 @@ export class Agent {
           authorization: `Bearer ${this.options.secret}`,
           'x-edgeport-version': String(PROTOCOL_VERSION),
           [AGENT_SESSION_HEADER]: this.session,
+          [BATCH_HEADER]: '1',
           ...(this.options.fallback ? { [FALLBACK_HEADER]: this.options.fallback } : {}),
         },
       });
@@ -152,7 +169,9 @@ export class Agent {
       this.connectedBefore = true;
       this.lastProblem = '';
       this.attempt = 0;
+      this.lastInfo = '';
       this.log(`edgeport: ${this.edge.origin} -> ${this.origin.origin}`);
+      this.options.onConnected?.(this.edge.origin);
       if (this.options.pair !== false && !this.paired) {
         void this.printPairLink();
       }
@@ -263,6 +282,11 @@ export class Agent {
     this.requests.clear();
     this.responses.clear();
     this.sockets.clear();
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.queue = [];
+    this.queued = 0;
+    this.batches = false;
   }
 
   private async printPairLink(): Promise<void> {
@@ -285,11 +309,36 @@ export class Agent {
 
   private async reportInfo(): Promise<void> {
     const info = await collectInfo(this.options.label ?? this.edge.hostname.split('.')[0]);
+    // Every message wakes the edge and is stored there: say only what is new.
+    const said = JSON.stringify(info);
+    if (said === this.lastInfo) return;
+    this.lastInfo = said;
     this.send(encode(Frame.Info, 0, info));
   }
 
   private send(frame: Uint8Array<ArrayBuffer>): void {
-    this.socket?.send(frame);
+    if (!this.batches) {
+      this.socket?.send(frame);
+      return;
+    }
+    this.queue.push(frame);
+    this.queued += frame.byteLength;
+    if (this.queued >= BATCH_BYTES) this.flush();
+    else this.flushTimer ??= setTimeout(() => this.flush(), BATCH_MS);
+  }
+
+  private flush(): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    const frames = this.queue;
+    this.queue = [];
+    this.queued = 0;
+    if (frames.length) this.socket?.send(frames.length === 1 ? frames[0]! : joinFrames(frames));
+  }
+
+  /** Bytes on their way to the edge. */
+  private get waiting(): number {
+    return this.queued + (this.socket?.bufferedAmount ?? 0);
   }
 
   private onFrame(data: ArrayBuffer): void {
@@ -309,6 +358,9 @@ export class Agent {
         this.responses.get(id)?.destroy();
         this.requests.delete(id);
         this.responses.delete(id);
+        return;
+      case Frame.BatchOk:
+        this.batches = true;
         return;
       case Frame.Warm:
         void this.warm(json<string[]>(payload));
@@ -438,10 +490,10 @@ export class Agent {
     read.forEach(pass);
     response.on('data', (chunk: Buffer) => {
       pass(chunk);
-      if ((this.socket?.bufferedAmount ?? 0) > HIGH_WATER) {
+      if (this.waiting > HIGH_WATER) {
         response.pause();
         const wait = setInterval(() => {
-          if ((this.socket?.bufferedAmount ?? 0) < HIGH_WATER / 2 || !this.responses.has(id)) {
+          if (this.waiting < HIGH_WATER / 2 || !this.responses.has(id)) {
             clearInterval(wait);
             response.resume();
           }
